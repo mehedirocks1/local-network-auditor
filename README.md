@@ -98,3 +98,10 @@ Mehedi Hasan — Network & Cybersecurity Professional, Dhaka.
 Infrizo IT Solutions · https://github.com/mehedirocks1
 
 MIT License (Community edition).
+
+## v3.0.0 — Professional dashboard
+- **Live network view**: device table/graph data auto-refresh (10s), online/latency/activity hints from TCP response + ARP table. This is **not packet capture / not Wireshark** — no traffic contents are read.
+- **App usage test**: WhatsApp, YouTube, Facebook, Google, Microsoft 365 DNS + TCP 443 latency to official endpoints (`python local_network_auditor.py app-test`). Tests reachability/quality only; no usage volume or message content.
+- **Login check for every detected type**: firewall/MikroTik, router, managed switch, NAS, CCTV/NVR, endpoint/host — read-only, credentials memory-only, never stored/logged. Partial report if REST/SSH unavailable.
+- **Missing infrastructure report**: firewall, router, switch, endpoint protection, NAS/backup, CCTV — detected vs **NOT detected** in dashboard report HTML/PDF.
+- Dashboard category charts in web UI.

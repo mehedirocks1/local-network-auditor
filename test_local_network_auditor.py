@@ -137,3 +137,48 @@ class V21MikroTikFallbackTests(unittest.TestCase):
             self.assertTrue(r["needs_enabling"])
         finally:
             srv.shutdown()
+
+class V3Tests(unittest.TestCase):
+    DEVS=[{"ip":"192.168.13.1","type":"MikroTik router/firewall","category":"firewall","open_ports":[8291,443],"risks":[]},
+          {"ip":"192.168.13.10","type":"Windows host/server","category":"endpoint","open_ports":[445],"risks":[]}]
+    def test_app_usage_injected(self):
+        r=m.app_usage_test(resolver=lambda h:"1.2.3.4",connector=lambda ip,p:42.0)
+        self.assertTrue(all(x["reachable"] for x in r["results"]))
+        self.assertEqual(r["results"][0]["quality"],"excellent")
+        self.assertIn("no packet capture",r["note"])
+        bad=m.app_usage_test(resolver=lambda h:(_ for _ in ()).throw(OSError()))
+        self.assertFalse(bad["results"][0]["reachable"])
+    def test_live_snapshot(self):
+        s=m.live_snapshot(self.DEVS,probe_fn=lambda ip,p:5.0,arp={"192.168.13.1":"aa:bb"})
+        self.assertEqual(s["online"],2); self.assertIn("Not packet capture",s["note"])
+        self.assertEqual(s["by_category"]["firewall"],1)
+    def test_missing_infra(self):
+        out={x["category"]:x for x in m.missing_infrastructure(self.DEVS,{})}
+        self.assertTrue(out["firewall"]["present"]); self.assertFalse(out["nas"]["present"])
+        self.assertIn("NOT detected",out["switch"]["finding"])
+    def test_generic_login_cctv_nas_switch(self):
+        for kind,ports in [("CCTV camera/NVR",[554,80]),("NAS storage",[5001,445]),("Managed switch / network device",[22,443])]:
+            r=m.generic_login_check("192.168.13.20",kind,"admin","secret",open_ports=ports,
+                ssh_fn=lambda ip,u,p:{"ok":True,"findings":["read-only ok"]},
+                web_fn=lambda ip,s,p:{"reachable":True,"status":200,"title":"Login","server":"","login_page":True},
+                banner_fn=lambda ip,p:"SSH-2.0-test")
+            self.assertTrue(r["ok"]); self.assertNotIn("secret",json.dumps(r))
+    def test_fingerprint_nas_switch(self):
+        self.assertIn("NAS",m.fingerprint([5001,445])[0])
+        self.assertEqual(m.device_category("Firewall appliance"),"firewall")
+    def test_report_v3_sections(self):
+        rep=m.build_report(self.DEVS,{},extra={"app_usage":m.app_usage_test(resolver=lambda h:"1.1.1.1",connector=lambda i,p:10)})
+        page=m.report_html(rep)
+        for n in ["Infrastructure present","App usage test","WhatsApp","NOT detected"]:
+            self.assertIn(n,page)
+    def test_web_live_and_app_endpoints_exist(self):
+        srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{srv.server_address[1]}"
+            page=urllib.request.urlopen(base+"/",timeout=5).read().decode()
+            for n in ["Live network view","App usage test","auto-refresh","Dashboard"]:
+                self.assertIn(n,page)
+            req=urllib.request.Request(base+"/api/live",data=json.dumps({"devices":self.DEVS}).encode(),headers={"Content-Type":"application/json"})
+            s=json.loads(urllib.request.urlopen(req,timeout=10).read()); self.assertEqual(s["total"],2)
+        finally: srv.shutdown()

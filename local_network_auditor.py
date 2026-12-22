@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v2.1.0 — authorized defensive LAN audit.
+"""Local Network Auditor v3.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,13 +17,13 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.1.0"
+VERSION = "3.0.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
  8080:"HTTP-alt",8291:"WinBox/MikroTik",8443:"HTTPS-alt",
  8728:"MikroTik API",8729:"MikroTik API-SSL",9100:"Printer",135:"MS-RPC",139:"NetBIOS",389:"LDAP",636:"LDAPS",5985:"WinRM-HTTP",5986:"WinRM-HTTPS",69:"TFTP",111:"RPCbind",2049:"NFS",
- 27017:"MongoDB",6379:"Redis",5432:"PostgreSQL"}
+ 27017:"MongoDB",6379:"Redis",5432:"PostgreSQL",5000:"NAS/DSM",5001:"NAS/DSM-HTTPS",9000:"NAS/mgmt",10000:"Webmin",16161:"SNMP-trap"}
 RISKY = {21:"FTP sends credentials in clear text",23:"Telnet is clear text — disable",
  161:"SNMP may expose device data (check community string)",
  445:"SMB exposed on LAN — patch + restrict",3389:"RDP exposed — put behind VPN+MFA",
@@ -169,6 +169,10 @@ def fingerprint(open_ports, mac="", banner_text=""):
         return "Ubiquiti network device", "Ubiquiti"
     if vendor in ("Hikvision","Dahua") or 554 in ports:
         return "CCTV camera/NVR", vendor or "CCTV"
+    if ports & {5000,5001} or (2049 in ports and 445 in ports) or "synology" in b or "qnap" in b:
+        return "NAS storage", vendor or "NAS"
+    if vendor == "Cisco" or (161 in ports and ports & {22,443} and not ports & {445,3389}):
+        return "Managed switch / network device", vendor
     if 9100 in ports: return "Printer", vendor
     if ports & {80,443,8080,8443} and ports & {53,7547}:
         return "Router / gateway (likely)", vendor
@@ -196,7 +200,7 @@ def discover(cidr, progress=None, max_hosts=254):
         raise ValueError("Only private/loopback networks may be scanned")
     hosts = [str(h) for h in net.hosts()][:max_hosts]
     macs = arp_table(); devices = []; done = 0; lock = threading.Lock()
-    quick = [21,22,23,53,69,80,135,139,161,389,443,445,554,636,1723,2049,3306,3389,5900,5985,5986,6379,7547,8080,8291,8443,8728,8729,9100]
+    quick = [21,22,23,53,69,80,135,139,161,389,443,445,554,636,1723,2049,3306,3389,5900,5985,5986,6379,7547,8080,8291,8443,8728,8729,9100,5000,5001]
     def check(ip):
         nonlocal done
         open_ports, text = scan_host(ip, quick)
@@ -210,7 +214,7 @@ def discover(cidr, progress=None, max_hosts=254):
                 "services":{str(p):PORTS.get(p,"") for p in open_ports},
                 "banner":text,"type":kind,"vendor":vendor,
                 "risks":[RISKY[p] for p in open_ports if p in RISKY],
-                "login_candidate": bool(set(open_ports) & {22,80,443,8080,8291,8443,8728,8729})}
+                "login_candidate": bool(set(open_ports) & {22,80,443,8080,8291,8443,8728,8729,5000,5001}),"category":device_category(kind)}
     with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
         for dev in ex.map(check, hosts):
             if dev: devices.append(dev)
@@ -499,6 +503,162 @@ def mikrotik_fallback_audit(ip, username="", password="", open_ports=None,
                         "unaffected.")
     return result
 
+
+# ---------------- v3: live view, app usage test, generic login, missing infra ----------------
+APP_ENDPOINTS = [("WhatsApp","www.whatsapp.com"),("WhatsApp Web","web.whatsapp.com"),
+ ("YouTube","www.youtube.com"),("Facebook","www.facebook.com"),
+ ("Google","www.google.com"),("Microsoft 365","www.office.com")]
+INFRA_EXPECTED = [("firewall","Dedicated firewall"),("router","Router/gateway"),
+ ("switch","Managed switch"),("endpoint","Endpoint protection (EDR/AV)"),
+ ("nas","NAS / backup storage"),("cctv","CCTV camera/NVR")]
+
+def device_category(kind):
+    k=(kind or "").lower()
+    if "mikrotik" in k or "firewall" in k: return "firewall"
+    if "switch" in k or "ubiquiti" in k: return "switch"
+    if "nas" in k: return "nas"
+    if "cctv" in k: return "cctv"
+    if "router" in k or "gateway" in k: return "router"
+    if "windows" in k or "linux" in k or "host" in k: return "endpoint"
+    if "printer" in k: return "printer"
+    return "other"
+
+def missing_infrastructure(devices, answers=None, endpoint_local=None):
+    present={}
+    for d in devices or []:
+        cat=d.get("category") or device_category(d.get("type",""))
+        present.setdefault(cat,[]).append(d.get("ip",""))
+    if endpoint_local and endpoint_local.get("detected"):
+        present.setdefault("endpoint",[]).append("audit-machine")
+    if _ans(answers,"edr")=="yes" or _ans(answers,"endpoint_coverage")=="yes":
+        present.setdefault("endpoint",[]).append("questionnaire")
+    if _ans(answers,"firewall")=="yes": present.setdefault("firewall",[]).append("questionnaire")
+    if _ans(answers,"backup")=="yes": present.setdefault("nas",[]).append("backup-confirmed")
+    out=[]
+    for cat,label in INFRA_EXPECTED:
+        found=present.get(cat,[])
+        out.append({"category":cat,"label":label,"present":bool(found),"evidence":found,
+          "finding":(f"{label}: detected ({', '.join(found)})" if found else
+                     f"{label}: NOT detected on this network — missing or not visible from audit PC")})
+    return out
+
+def app_usage_test(endpoints=None, resolver=None, connector=None, timeout=4):
+    """Reachability + latency to official app endpoints (DNS + TCP 443).
+    This tests whether WhatsApp/YouTube/Facebook CAN be used and how fast
+    the connection starts. It does NOT measure anyone's usage volume,
+    read messages, or capture packets."""
+    resolver=resolver or (lambda h: socket.gethostbyname(h))
+    def default_connector(ip,port):
+        t=time.time()
+        with socket.create_connection((ip,port),timeout=timeout): pass
+        return round((time.time()-t)*1000,1)
+    connector=connector or default_connector
+    results=[]
+    for name,host in (endpoints or APP_ENDPOINTS):
+        row={"app":name,"host":host,"dns_ok":False,"reachable":False,
+             "dns_ms":None,"tcp_ms":None,"quality":"blocked/unreachable"}
+        try:
+            t=time.time(); ip=resolver(host); row["dns_ms"]=round((time.time()-t)*1000,1)
+            row["dns_ok"]=True; row["resolved_ip"]=ip
+            row["tcp_ms"]=connector(ip,443); row["reachable"]=True
+            ms=row["tcp_ms"]
+            row["quality"]="excellent" if ms<80 else "good" if ms<200 else "slow" if ms<500 else "very slow"
+        except Exception as e:
+            row["error"]=type(e).__name__
+        results.append(row)
+    return {"results":results,"tested_at":datetime.now(timezone.utc).isoformat(),
+      "note":"DNS+TCP latency to official endpoints only; no packet capture, no usage volume, no message content."}
+
+def _tcp_latency(ip,port,timeout=1.5):
+    t=time.time()
+    try:
+        with socket.create_connection((ip,port),timeout=timeout):
+            return round((time.time()-t)*1000,1)
+    except OSError:
+        return None
+
+def live_snapshot(devices, probe_fn=None, arp=None):
+    """Live network view: re-probe known devices, ARP presence, latency hints.
+    Activity hint only — NOT Wireshark/packet capture, no traffic contents."""
+    probe_fn=probe_fn or _tcp_latency
+    arp=arp_table() if arp is None else arp
+    gw,_dns=gateway_dns(); nodes=[]; edges=[]
+    for d in devices or []:
+        ip=d.get("ip",""); ports=d.get("open_ports",[]) or [80]
+        lat=None
+        for port in ports[:4]:
+            lat=probe_fn(ip,port)
+            if lat is not None: break
+        online=lat is not None or ip in arp
+        node=dict(d); node.update({"online":online,"latency_ms":lat,
+          "in_arp":ip in arp,"category":d.get("category") or device_category(d.get("type","")),
+          "activity_hint":("responding" if lat is not None else "in ARP table only" if ip in arp else "not responding")})
+        nodes.append(node)
+        if gw and ip!=gw: edges.append({"from":gw,"to":ip})
+    cats={}
+    for n in nodes: cats[n["category"]]=cats.get(n["category"],0)+1
+    return {"generated":datetime.now(timezone.utc).isoformat(),"gateway":gw,
+      "nodes":nodes,"edges":edges,"online":sum(1 for n in nodes if n["online"]),
+      "total":len(nodes),"by_category":cats,
+      "note":"Live hints from TCP response + ARP table. Not packet capture (not Wireshark); no traffic contents are read."}
+
+def generic_login_check(ip, kind="", username="", password="", open_ports=None,
+                        ssh_fn=None, web_fn=None, banner_fn=None):
+    """Read-only login check for any detected device type. Credentials are
+    memory-only, never stored/logged. Never fails the audit."""
+    ssh_fn=ssh_fn or ssh_check; web_fn=web_fn or web_login_page; banner_fn=banner_fn or banner
+    cat=device_category(kind)
+    if not is_private(ip):
+        return {"ok":True,"partial":True,"ip":ip,"category":cat,
+                "findings":["Refused: only private/loopback IPs may be audited."],
+                "checked":["Target scope"],"needs_enabling":[]}
+    if "mikrotik" in (kind or "").lower():
+        r=mikrotik_fallback_audit(ip,username,password,open_ports=open_ports)
+        r["category"]="firewall"; return r
+    open_ports=sorted(open_ports or [])
+    findings,checked,needs=[],[],[]
+    label={"firewall":"Firewall","switch":"Managed switch","nas":"NAS",
+           "cctv":"CCTV/NVR","router":"Router/gateway","endpoint":"Endpoint/host"}.get(cat,"Device")
+    findings.append(f"{label} detected at {ip}; open ports: {', '.join(map(str,open_ports)) or 'none recorded'}")
+    for scheme,port in (("https",443),("https",8443),("https",5001),("http",80),("http",8080),("http",5000)):
+        if port in open_ports:
+            try: page=web_fn(ip,scheme,port)
+            except Exception: page={"reachable":False}
+            if page.get("reachable"):
+                findings.append(f"Web management {scheme}://{ip}:{port}/ ({page.get('title') or page.get('server') or page.get('status')})"
+                                +(" — login page detected" if page.get("login_page") else ""))
+                checked.append(f"Web management page ({scheme}:{port})")
+                if scheme=="http": findings.append("WARNING: management over clear-text HTTP — use HTTPS.")
+                break
+    if 22 in open_ports:
+        try: greet=banner_fn(ip,22)
+        except Exception: greet=""
+        findings.append("SSH open"+(f": {greet}" if greet else ""))
+        checked.append("SSH presence/banner")
+        if username and password:
+            try: r=ssh_fn(ip,username,password)
+            except Exception as e: r={"ok":False,"error":type(e).__name__}
+            if r.get("ok"):
+                findings.extend(r.get("findings",[])); checked.append("SSH read-only allowlisted commands")
+            else:
+                findings.append("SSH login check did not complete: "+str(r.get("error","unknown")))
+                needs.append("Check credentials/read-only account; install paramiko on audit PC if mentioned.")
+        else:
+            needs.append("No credentials supplied — SSH login check skipped.")
+    else:
+        needs.append("SSH closed — enable SSH (admin IPs only) for read-only deep check, or use vendor web console.")
+    if cat=="cctv" and 554 in open_ports:
+        findings.append("RTSP (554) open — ensure camera password changed, isolate CCTV VLAN, no internet exposure.")
+        checked.append("CCTV RTSP exposure")
+    if cat=="nas":
+        findings.append("Verify NAS: MFA, snapshot/immutable backup, SMB signing, no internet-exposed admin.")
+    if cat=="endpoint":
+        findings.append("Verify endpoint: EDR healthy, host firewall default-deny, LAPS unique local admin.")
+    if not username:
+        needs.append("Supply read-only credentials in the UI for a deeper check (memory only).")
+    return {"ok":True,"partial":True,"ip":ip,"category":cat,"findings":findings,
+            "checked":checked,"needs_enabling":needs}
+
 # ---------------- v2: lateral movement / worm / protocols / endpoint ----------------
 LATERAL_PORTS = {445:"SMB",3389:"RDP",5985:"WinRM-HTTP",5986:"WinRM-HTTPS",22:"SSH",135:"MS-RPC",139:"NetBIOS",5900:"VNC"}
 INSECURE_PORTS = {21:"FTP (clear-text)",23:"Telnet (clear-text)",69:"TFTP (clear-text)",80:"HTTP (clear-text)",161:"SNMP (check v1/v2c)",389:"LDAP (clear-text)",5985:"WinRM-HTTP",8728:"MikroTik API (plain)"}
@@ -712,6 +872,8 @@ def build_report(devices, answers, extra=None):
           extra.get("tls_results"), extra.get("snmp_results")),
       "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
       "login_checks":extra.get("login_checks",[]),
+      "missing_infrastructure":missing_infrastructure(devices,answers,extra.get("endpoint_local")),
+      "app_usage":extra.get("app_usage"),"live_view":extra.get("live_view"),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
@@ -780,6 +942,11 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <h2>Devices discovered ({len(rep['devices'])})</h2>
 <table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
 <h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul>
+<h2>Infrastructure present / missing</h2><ul>{''.join(f"<li>{html.escape(x['finding'])}</li>" for x in rep.get('missing_infrastructure',[]))}</ul>
+<h2>App usage test (WhatsApp/YouTube/Facebook reachability)</h2>
+<p>{html.escape((rep.get('app_usage') or {}).get('note','Not run — use App test in dashboard.'))}</p>
+<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>TCP ms</th><th>Quality</th></tr>
+{''.join(f"<tr><td>{html.escape(r['app'])}</td><td>{html.escape(r['host'])}</td><td>{r['reachable']}</td><td>{r['tcp_ms']}</td><td>{html.escape(r['quality'])}</td></tr>" for r in (rep.get('app_usage') or {}).get('results',[]))}</table>
 <h2>Remediation roadmap</h2>
 <ol><li><b>7 days:</b> disable Telnet/FTP/SMBv1, change defaults, MFA on admin/remote, block 445/RDP between workstations.</li>
 <li><b>30 days:</b> VLAN segmentation + host firewall, EDR 100%, patching SLA, SNMPv3/TLS1.2+, LAPS.</li>
@@ -880,7 +1047,13 @@ are used once in memory for read-only checks — never stored or logged.</p>
 <label>Subnet <input id=cidr value="__CIDR__" size=18></label>
 <button onclick=start()>1. Scan network</button>
 <div class=bar><div class=fill id=fill></div></div><p id=msg></p>
-<div id=devices></div>
+<div id=dashboard></div><div id=devices></div>
+<h2>Live network view</h2><p>Auto-refresh hints from TCP response + ARP. Not packet capture / not Wireshark.</p>
+<button onclick=live()>Refresh live view</button>
+<label><input type=checkbox id=liveauto onchange=liveTimer()> auto-refresh 10s</label>
+<div id=liveview></div>
+<h2>App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
+<button onclick=apptest()>Test apps</button><div id=appout></div>
 <h2>2. Things that cannot be scanned</h2><div id=quiz></div>
 <button onclick=report()>3. Build report</button><div id=out></div>
 <script>
@@ -902,8 +1075,8 @@ async function start(){
 }
 function show(){
  document.getElementById('devices').innerHTML='<h2>Devices ('+devices.length+')</h2>'+
- '<table><tr><th>IP</th><th>Type</th><th>Ports</th><th>Risks</th><th>Login check (read-only)</th></tr>'+
- devices.map((d,i)=>`<tr><td>${d.ip}</td><td>${d.type}</td><td>${d.open_ports.join(', ')}</td>
+ '<table><tr><th>IP</th><th>Category</th><th>Type</th><th>Ports</th><th>Risks</th><th>Login check (read-only)</th></tr>'+
+ devices.map((d,i)=>`<tr><td>${d.ip}</td><td>${d.category||''}</td><td>${d.type}</td><td>${d.open_ports.join(', ')}</td>
  <td class=risk>${(d.risks||[]).join('; ')}</td>
  <td>${d.login_candidate?`<input id=u${i} placeholder=username size=10>
  <input id=p${i} type=password placeholder=password size=10>
@@ -923,10 +1096,22 @@ async function login(i){
  if(s.needs_enabling&&s.needs_enabling.length)h+='<br><b>Needs enabling:</b><br>'+s.needs_enabling.join('<br>');
  document.getElementById('lr'+i).innerHTML=h||('<span class=risk>'+(s.error||'no result')+'</span>');
 }
+let liveInt=null;
+function bars(obj){const m=Math.max(1,...Object.values(obj));return Object.entries(obj).map(([k,v])=>`<div>${k} <span style="display:inline-block;background:#16794c;color:#fff;padding:2px 6px;width:${Math.round(220*v/m)}px">${v}</span></div>`).join('');}
+async function live(){const r=await fetch('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})});const s=await r.json();
+ document.getElementById('liveview').innerHTML=`<p><b>${s.online}/${s.total} online</b> gateway ${s.gateway||'-'} · ${s.generated}</p>`+bars(s.by_category)+
+ '<table><tr><th>IP</th><th>Category</th><th>Type</th><th>Online</th><th>Latency ms</th><th>Activity</th></tr>'+
+ s.nodes.map(n=>`<tr><td>${n.ip}</td><td>${n.category}</td><td>${n.type}</td><td>${n.online?'🟢':'🔴'}</td><td>${n.latency_ms??'-'}</td><td>${n.activity_hint}</td></tr>`).join('')+'</table><p>'+s.note+'</p>';
+ document.getElementById('dashboard').innerHTML='<h2>Dashboard</h2>'+bars(s.by_category);}
+function liveTimer(){clearInterval(liveInt);if(document.getElementById('liveauto').checked){live();liveInt=setInterval(live,10000);}}
+async function apptest(){document.getElementById('appout').textContent='Testing…';
+ const s=await (await fetch('/api/app-test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+ document.getElementById('appout').innerHTML='<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>DNS ms</th><th>TCP ms</th><th>Quality</th></tr>'+
+ s.results.map(r=>`<tr><td>${r.app}</td><td>${r.host}</td><td>${r.reachable?'✅':'❌'}</td><td>${r.dns_ms??'-'}</td><td>${r.tcp_ms??'-'}</td><td>${r.quality}</td></tr>`).join('')+'</table><p>'+s.note+'</p>';window._app=s;}
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers})});
+  body:JSON.stringify({devices,answers,app_usage:window._app||null})});
  document.getElementById('out').innerHTML=await r.text();
 }
 </script></body></html>"""
@@ -976,16 +1161,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_private(ip):
                     return self._send(json.dumps({"ok":False,"error":"private IPs only"}), code=400)
                 user, pw = body.get("username",""), body.get("password","")
-                if "MikroTik" in body.get("type",""):
-                    # v2.1: REST failure must never fail the audit
-                    result = mikrotik_fallback_audit(
-                        ip, user, pw, open_ports=body.get("open_ports"))
-                else:
-                    result = ssh_check(ip, user, pw)
+                result = generic_login_check(ip, body.get("type",""), user, pw,
+                                             open_ports=body.get("open_ports"))
                 pw = None; body = None  # drop credential references
                 self._send(json.dumps(result))
+            elif self.path == "/api/live":
+                self._send(json.dumps(live_snapshot(body.get("devices",[]))))
+            elif self.path == "/api/app-test":
+                self._send(json.dumps(app_usage_test()))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}))
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -1013,8 +1198,11 @@ def main(argv=None):
     pm = sub.add_parser("mikrotik-check", help="partial MikroTik audit, REST optional")
     pm.add_argument("--authorized", action="store_true")
     pm.add_argument("--ip", required=True); pm.add_argument("--username", default="")
+    pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "app-test":
+        print(json.dumps(app_usage_test(), indent=2)); return 0
     if a.cmd == "demo":
         rep = build_report([], {})
         if a.pdf: open(a.pdf,"wb").write(report_pdf(rep)); print("PDF:", a.pdf)
