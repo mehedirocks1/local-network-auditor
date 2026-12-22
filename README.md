@@ -1,4 +1,4 @@
-# Local Network Auditor v7.0 — by Infrizo IT Solutions
+# Local Network Auditor v8.0 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,6 +8,31 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
+
+## v8.0 — wizard asks for every input, auto-checks, then reports
+
+The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs,
+CCTV firmware, NAS snapshots or Wi-Fi security — so STEP 4 now asks for
+**every input needed** to verify those items, auto-checks with read-only
+logins (memory only, never stored/logged/reported), and the **report
+stays locked** until each input group is checked or explicitly skipped
+(skipped = NOT VERIFIED, never counted safe). One collector file per
+group in `auditor_collectors/`:
+
+| Input group | You give | Auto-checked |
+|---|---|---|
+| Endpoints | admin user/pass, targets auto from scan | WinRM/SSH agentless: AV/EDR, OS, host firewall, disk encryption per PC |
+| Identity | AD bind account and/or M365 app registration + domain | inactive/privileged AD accounts, Graph MFA/Conditional Access, SPF/DKIM/DMARC |
+| SIEM | start syslog listener (UDP 5514) | which MikroTik/firewall/servers actually send logs (metadata only) |
+| CCTV | camera/NVR admin login | ISAPI/ONVIF model+firmware, default-credential flag, CCTV VLAN isolation |
+| Backup/NAS | NAS admin login | Synology DSM model/shares, SSH snapshots/immutability, backup age |
+| Wi-Fi | controller admin login | UniFi WPA3/WPA2/open SSIDs, guest isolation, AP firmware |
+
+Auto-verified items disappear from the questionnaire — STEP 4b asks only
+what could not be auto-verified. CLI: `python local_network_auditor.py
+inputs` lists every input; `syslog --authorized --consent-owner NAME`
+runs the listener standalone. Optional: `pip install paramiko ldap3`
+for SSH endpoint/NAS and full AD checks.
 
 ## v7.0 — step-by-step wizard UI
 
@@ -20,10 +45,9 @@ One page, five animated steps — access first, report last:
    auto-opens the live view.
 3. **Live + packets** — live network view, NetWatch, Wireshark-style
    packet table (header metadata only), OSINT, honeypot, app usage test.
-4. **Questions, one by one** — everything that cannot be scanned plus the
-   28 enterprise modules, one animated question card at a time (tap an
-   answer, next slides in; skip / skip-rest anytime; unanswered =
-   NOT VERIFIED). "All questions at once" advanced view included.
+4. **Inputs + auto-check, then remaining questions** — v8 input groups
+   above, then one-by-one questions for whatever auto-check could not
+   verify (tap an answer, next slides in; skip = NOT VERIFIED).
 5. **Final report** — score, hop/worm risk, missing security and the
    7/30/90-day fix plan, built from everything collected in steps 1–4.
 

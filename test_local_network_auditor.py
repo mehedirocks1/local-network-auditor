@@ -408,7 +408,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"7.0.0")
+        self.assertEqual(m.VERSION,"8.0.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -498,7 +498,7 @@ class V7WizardTests(unittest.TestCase):
         page=m.PAGE
         for n in ["stepper","goStep","renderQuestion","answerQ","QUESTIONS","qone",
                   "STEP 1 — Full network access","STEP 2 — Scan network",
-                  "STEP 3 — Live network view","STEP 4 — Data collection, one question at a time",
+                  "STEP 3 — Live network view","STEP 4 — Inputs for auto-check",
                   "STEP 5 — Final report","Skip rest","radar","stepIn","qIn",
                   "prefers-reduced-motion","All questions at once"]:
             self.assertIn(n,page)
@@ -509,4 +509,172 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"7.0.0")
+        self.assertEqual(m.VERSION,"8.0.0")
+
+
+class V8AutoCheckTests(unittest.TestCase):
+    def test_input_groups_ask_everything(self):
+        self.assertEqual([g["id"] for g in m.INPUT_GROUPS],
+                         ["endpoint","identity","siem","cctv","backup","wifi"])
+        for g in m.INPUT_GROUPS:
+            self.assertTrue(g["fields"] and g["unlocks"] and g["asks"])
+        page=m.PAGE
+        for n in ["STEP 4 — Inputs for auto-check","runAutoChecks","renderGate",
+                  "Report locked","Skip this group","syslogStart","fillTargets",
+                  "auto_checks","require_gate","Remaining questions"]:
+            self.assertIn(n,page)
+    def test_gate_skip_all_and_secret_stripping(self):
+        r=m.run_auto_checks({"endpoint":{"password":"hunter2-secret"}},
+                            [], skip=["endpoint","identity","siem","cctv","backup","wifi"])
+        self.assertTrue(r["gate_complete"])
+        self.assertNotIn("hunter2-secret", json.dumps(r))
+        rep=m.build_report([], {"edr":"no"}, extra={
+            "skip_app_test":True,
+            "auto_checks":{"gate_complete":True,"groups":[],"groups_done":[],
+                           "groups_total":6,"answers":{"edr":"yes"},
+                           "sentinel_answers":{"endpoint.av":"pass"},
+                           "auto_verified_controls":["edr"],
+                           "auto_verified_sentinel":["endpoint.av"]},
+            "password":"hunter2-secret"})
+        self.assertEqual(rep["answers"]["edr"],"yes")  # auto evidence wins
+        self.assertNotIn("hunter2-secret", json.dumps(rep))
+        self.assertIn("Auto-check inputs", m.report_html(rep))
+        self.assertTrue(m.report_pdf(rep).startswith(b"%PDF"))
+    def test_endpoint_winrm_and_ssh_mocks(self):
+        from auditor_collectors import endpoint
+        def http_fn(url, method="GET", headers=None, data=None, timeout=8, insecure=False):
+            body=(data or b"").decode()
+            if "AntiVirusProduct" in body:
+                return 200,{},"<x><displayName>Windows Defender</displayName></x>"
+            if "Win32_OperatingSystem" in body:
+                return 200,{},"<x><Caption>Windows 11 Pro</Caption></x>"
+            if "MSFT_NetFirewallProfile" in body:
+                return 200,{},"<x><Enabled>true</Enabled><Enabled>true</Enabled></x>"
+            if "EncryptableVolume" in body:
+                return 200,{},"<x><ProtectionStatus>1</ProtectionStatus></x>"
+            return 404,{},""
+        # force WinRM path without real sockets
+        orig=endpoint.tcp_open; endpoint.tcp_open=lambda *a,**k: True
+        try:
+            r=endpoint.collect({"targets":"192.168.13.50","username":"admin",
+                                "password":"x"}, http_fn=http_fn)
+        finally: endpoint.tcp_open=orig
+        self.assertEqual(r["answers"]["edr"],"yes")
+        self.assertEqual(r["sentinel_answers"]["endpoint.av"],"pass")
+        def ssh_fn(ip,u,p,cmds):
+            return {cmds[0]:"PRETTY_NAME=Ubuntu 24.04",cmds[1]:"clamd running",
+                    cmds[2]:"Status: active",cmds[3]:"sda crypt"}
+        r2=endpoint.collect({"targets":"192.168.13.51","username":"admin",
+                             "password":"x"}, ssh_fn=ssh_fn)
+        # WinRM unreachable in sandbox -> SSH evidence used
+        self.assertIn(r2["status"],("checked","partial"))
+    def test_identity_email_m365_ad_mocks(self):
+        from auditor_collectors import identity
+        def http_fn(url, method="GET", headers=None, data=None, timeout=8, insecure=False):
+            if "dns-query" in url:
+                if "_dmarc" in url: txt="v=DMARC1; p=quarantine"
+                elif "_domainkey" in url: txt="v=DKIM1; p=abc"
+                else: txt="v=spf1 include:_spf.google.com ~all"
+                return 200,{},json.dumps({"Answer":[{"type":16,"data":'"'+txt+'"'}]})
+            if "oauth2" in url:
+                return 200,{},json.dumps({"access_token":"t"})
+            if "conditionalAccess" in url:
+                return 200,{},json.dumps({"value":[{"state":"enabled",
+                    "grantControls":{"builtInControls":["mfa"]}}]})
+            if "userRegistrationDetails" in url:
+                return 200,{},json.dumps({"value":[{"isMfaRegistered":True}]})
+            if "/users" in url:
+                return 200,{},json.dumps({"value":[{"accountEnabled":True}]})
+            return 404,{},""
+        r=identity.collect({"domain":"example.com","m365_tenant":"t",
+                            "m365_client":"c","m365_secret":"s"}, http_fn=http_fn)
+        self.assertEqual(r["answers"]["email_auth"],"yes")
+        self.assertEqual(r["answers"]["mfa"],"yes")
+        s=identity.ad_summary([
+            {"name":"old","disabled":False,"inactive_days":200,"privileged":True},
+            {"name":"ok","disabled":False,"inactive_days":1,"privileged":False}])
+        self.assertEqual(s["inactive_90d"],["old"])
+    def test_siem_syslog_listener_loopback(self):
+        import socket, time
+        from auditor_collectors.siem import SyslogListener, collect
+        lis=SyslogListener()
+        st=lis.start(0 if False else 15514, consent_owner="Mehedi")
+        self.assertTrue(st["running"])
+        try:
+            try:
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+                    s.sendto(b"<134>Jan  1 00:00:00 gw firewall: accepted",
+                             ("127.0.0.1",15514))
+            except OSError:
+                # sandbox may block UDP send; feed the listener directly
+                from auditor_collectors.siem import parse_syslog
+                lis.events.append(parse_syslog(
+                    b"<134>Jan  1 00:00:00 gw firewall: accepted","127.0.0.1"))
+            for _ in range(20):
+                if lis.status()["total_events"]: break
+                time.sleep(0.1)
+            r=collect({"port":"15514","expected_sources":"127.0.0.1"},
+                      listener=lis)
+            self.assertEqual(r["answers"]["logging"],"partial")
+            self.assertIn("127.0.0.1", r["detail"]["sources"])
+            self.assertNotIn("accepted", json.dumps(r))  # body never stored
+        finally: lis.stop()
+    def test_cctv_backup_wifi_mocks(self):
+        from auditor_collectors import cctv, backup_nas, wifi
+        def cctv_http(url, method="GET", headers=None, data=None, timeout=8, insecure=False):
+            if not (headers or {}).get("Authorization"):
+                return 401,{"WWW-Authenticate":'Digest realm="cam", nonce="abc", qop="auth"'},""
+            return 200,{},"<DeviceInfo><deviceName>Gate</deviceName><model>DS-2CD</model><firmwareVersion>V5.7</firmwareVersion></DeviceInfo>"
+        r=cctv.collect({"targets":"192.168.13.60","username":"admin",
+                        "password":"Str0ng!","user_subnet":"192.168.13.0/24"},
+                       http_fn=cctv_http)
+        self.assertEqual(r["sentinel_answers"]["cctv.cctv-vlan"],"fail")
+        self.assertTrue(any("V5.7" in f for f in r["findings"]))
+        def nas_http(url, method="GET", headers=None, data=None, timeout=8, insecure=False):
+            if "SYNO.API.Auth" in url and "login" in url:
+                return 200,{},json.dumps({"data":{"sid":"x"}})
+            if "SYNO.Core.System" in url:
+                return 200,{},json.dumps({"data":{"model":"DS923+","firmware_ver":"DSM 7.2"}})
+            if "SYNO.Core.Share" in url:
+                return 200,{},json.dumps({"data":{"shares":[{"name":"backup"}]}})
+            return 200,{},json.dumps({"data":{}})
+        def ssh_fn(ip,u,p,cmds):
+            return {c:"snapshot list ok Jan 2 backup" for c in cmds}
+        r2=backup_nas.collect({"host":"192.168.13.70","username":"admin",
+                               "password":"x","backup_path":"/volume1/backup"},
+                              http_fn=nas_http, ssh_fn=ssh_fn)
+        self.assertEqual(r2["sentinel_answers"]["backup-dr.immutable"],"pass")
+        def wifi_http(url, method="GET", headers=None, data=None, timeout=8, insecure=False):
+            if url.endswith("/api/login"): return 200,{},"{}"
+            if "wlanconf" in url:
+                return 200,{},json.dumps({"data":[
+                    {"name":"Office","security":"wpapsk","wpa_mode":"wpa3","enabled":True},
+                    {"name":"Guest","security":"wpapsk","wpa_mode":"wpa2","is_guest":True,"enabled":True}]})
+            return 200,{},json.dumps({"data":[{"name":"AP1","model":"U6","version":"6.6","upgradeable":False}]})
+        r3=wifi.collect({"host":"192.168.13.80","username":"admin","password":"x"},
+                        http_fn=wifi_http)
+        self.assertEqual(r3["answers"]["wifi"],"yes")
+        self.assertEqual(r3["answers"]["guest_wifi"],"yes")
+    def test_auto_check_api_and_report_gate(self):
+        srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{srv.server_address[1]}"
+            groups=json.loads(urllib.request.urlopen(base+"/api/input-groups",timeout=10).read())
+            self.assertEqual(groups["count"],6)
+            def post(path,obj):
+                req=urllib.request.Request(base+path,method="POST",
+                    data=json.dumps(obj).encode(),
+                    headers={"Content-Type":"application/json"})
+                try:
+                    return 200,urllib.request.urlopen(req,timeout=15).read().decode()
+                except urllib.error.HTTPError as e:
+                    return e.code,e.read().decode()
+            code,body=post("/api/report",{"devices":[],"answers":{},
+                                          "require_gate":True,"auto_checks":None})
+            self.assertEqual(code,400); self.assertIn("gate",body)
+            code,body=post("/api/auto-check",{"inputs":{},"devices":[],
+                "skip":["endpoint","identity","siem","cctv","backup","wifi"]})
+            self.assertEqual(code,200)
+            self.assertTrue(json.loads(body)["gate_complete"])
+        finally: srv.shutdown()

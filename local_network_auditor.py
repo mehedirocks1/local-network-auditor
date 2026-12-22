@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v6.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v8.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "7.0.0"
+VERSION = "8.0.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -32,6 +32,17 @@ try:
     from auditor_live import packet_rows, netwatch_snapshot, osint_enrich, HONEYPOT
 except Exception:  # pragma: no cover
     packet_rows = netwatch_snapshot = osint_enrich = HONEYPOT = None
+# v8 auto-check collectors: wizard asks for all inputs needed to verify
+# the items that cannot be scanned from the router alone (endpoint admin,
+# AD/M365, SIEM syslog, CCTV, backup/NAS, Wi-Fi controller), one file
+# per group in auditor_collectors/.
+try:
+    from auditor_collectors import INPUT_GROUPS, run_auto_checks
+    from auditor_collectors.siem import SYSLOG
+    from auditor_collectors.base import strip_secrets
+except Exception:  # pragma: no cover
+    INPUT_GROUPS, run_auto_checks, SYSLOG = [], None, None
+    def strip_secrets(o): return o
 NETWATCH_STATE = {}
 OSINT_CACHE = {}
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
@@ -1049,6 +1060,15 @@ def sentinel_section(devices, answers, extra=None):
 
 
 def build_report(devices, answers, extra=None):
+    extra = extra or {}
+    auto = extra.get("auto_checks") or {}
+    if auto:
+        # Auto-check evidence (real logins/queries) wins over manual
+        # questionnaire answers for the items it verified.
+        answers = {**answers, **(auto.get("answers") or {})}
+        merged_sentinel = {**(extra.get("sentinel_answers") or {}),
+                           **(auto.get("sentinel_answers") or {})}
+        extra = {**extra, "sentinel_answers": merged_sentinel}
     pct, grade, missing = score(answers)
     gw, dns = gateway_dns()
     extra = extra or {}
@@ -1082,7 +1102,9 @@ def build_report(devices, answers, extra=None):
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
       "missing_controls":missing,"answers":answers,
-      "sentinel":sentinel_section(devices,answers,{**(extra or {}),"app_usage":app_usage}),"extra":extra or {}}
+      "auto_checks":auto or None,
+      "sentinel":sentinel_section(devices,answers,{**(extra or {}),"app_usage":app_usage}),
+      "extra":strip_secrets(extra or {})}
 
 def report_html(rep):
     dev_rows = "".join(
@@ -1141,6 +1163,20 @@ def report_html(rep):
         live_block+="<h2>OSINT enrichment</h2><table><tr><th>Target</th><th>IP</th><th>Reverse DNS</th><th>ASN</th><th>Org</th><th>Country</th></tr>"+"".join(f"<tr><td>{html.escape(str(r.get('target','')))}</td><td>{html.escape(str(r.get('ip','')))}</td><td>{html.escape(str(r.get('reverse_dns','')))}</td><td>{html.escape(str(r.get('asn','')))}</td><td>{html.escape(str(r.get('org','')))}</td><td>{html.escape(str(r.get('country','')))}</td></tr>" for r in osi.get("results",[]))+"</table>"
     if hp:
         live_block+=f"<h2>Honeypot alerts ({hp.get('alert_count',0)})</h2><ul>"+"".join(f"<li>{html.escape(str(a.get('time','')))} {html.escape(str(a.get('src_ip','')))} → port {a.get('dst_port')} ({html.escape(str(a.get('service','')))})</li>" for a in hp.get("alerts",[])[:30])+"</ul>"
+    ac=rep.get("auto_checks") or {}
+    auto_block=""
+    if ac:
+        auto_block=(f"<h2>Auto-check inputs (v8) — {len(ac.get('groups_done',[]))}/"
+          f"{ac.get('groups_total',0)} input groups done, "
+          f"{len(ac.get('auto_verified_controls',[]))} controls + "
+          f"{len(ac.get('auto_verified_sentinel',[]))} enterprise checks auto-verified</h2>"
+          f"<p>{html.escape(ac.get('note',''))}</p>")
+        for g in ac.get("groups",[]):
+            auto_block+=(f"<h3>{html.escape(g.get('title',''))} — {html.escape(g.get('status',''))}</h3><ul>"
+              +"".join(f"<li>{html.escape(str(x))}</li>" for x in g.get("findings",[]))+"</ul>")
+            if g.get("needs_enabling"):
+                auto_block+="<p><b>Needs enabling / next:</b></p><ul>"+"".join(
+                  f"<li>{html.escape(str(x))}</li>" for x in g["needs_enabling"])+"</ul>"
     sen=rep.get("sentinel") or {}
     sen_block=""
     if sen:
@@ -1195,6 +1231,7 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <ul>{''.join(f"<li>{html.escape(x['summary'])}</li>" for x in (rep.get('flow_analysis') or {}).get('whatsapp_sessions',[])) or '<li>No WhatsApp flow pattern in window.</li>'}</ul>
 <h3>Anomaly hints (metadata only)</h3><ul>{''.join(f"<li><b>{html.escape(h['type'])}</b> [{html.escape(h['severity'])}] {html.escape(h.get('evidence',''))} — {html.escape(h.get('fix',''))}</li>" for h in (rep.get('flow_analysis') or {}).get('anomaly_hints',[])) or '<li>None in window.</li>'}</ul>
 {live_block}
+{auto_block}
 {sen_block}
 <h2>Remediation roadmap</h2>
 {''.join(f"<h3>{label}</h3><ul>"+"".join(f"<li>{html.escape(x)}</li>" for x in (rep.get('remediation_roadmap') or remediation_roadmap(rep.get('missing_controls',[]),rep.get('devices',[]),rep.get('app_usage'),rep.get('protocol_findings',[]))).get(key,[]))+"</ul>" for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")))}
@@ -1216,6 +1253,14 @@ def report_pdf(rep):
         lines += ["", f"Enterprise modules (Sentinel 2027): {sen['overall_score']}/100 ({sen['rating']}), coverage {sen['audit_coverage']}%, critical {sen['critical_findings']}"]
         lines += [f" - {m['name']}: {m['score']}/100" for m in sen["modules"]]
         lines += ["Top findings:"]+[f" - {f['module_name']}: {f['check']} [{f['status']}] -> {f['fix']}" for f in sen["findings"][:15]]
+    ac=rep.get("auto_checks") or {}
+    if ac:
+        lines += ["", f"Auto-check inputs (v8): {len(ac.get('groups_done',[]))}/{ac.get('groups_total',0)} groups, "
+                  f"{len(ac.get('auto_verified_controls',[]))} controls + {len(ac.get('auto_verified_sentinel',[]))} enterprise checks auto-verified"]
+        for g in ac.get("groups",[]):
+            lines += [f" {g.get('title','')} [{g.get('status','')}]"]
+            lines += [" - "+str(x) for x in g.get("findings",[])]
+            lines += [" Needs: "+"; ".join(map(str,g.get("needs_enabling",[])))] if g.get("needs_enabling") else []
     lines += ["Fix: " + lat.get("fix",""), "",
               f"Worm propagation risk: {worm.get('risk_score','-')}/100 ({worm.get('level','-')})"]
     lines += [" - " + f for f in worm.get("factors", [])]
@@ -2211,10 +2256,17 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <section class=card><h2 style="margin-top:0">STEP 3b — App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
 <button onclick=apptest()>Test apps</button><div id=appout></div></section>
 <div class=wnav><button class=ghost onclick=goStep(2)>← Back: scan</button>
-<button class=next onclick=goStep(4)>Continue: questions →</button></div></div>
+<button class=next onclick=goStep(4)>Continue: inputs + auto-check →</button></div></div>
 <div class=wstep id=step4>
-<section class=card><h2 style="margin-top:0">STEP 4 — Data collection, one question at a time</h2>
-<p class=mut>Things that cannot be scanned + the 28 enterprise modules (Sentinel 2027). Answer one by one — tap an answer and the next question slides in. Skipped = NOT VERIFIED, never counted safe. You can skip the rest anytime.</p>
+<section class=card><h2 style="margin-top:0">STEP 4 — Inputs for auto-check (all items)</h2>
+<p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
+<div id=gatebar></div>
+<div id=inputgroups></div>
+<p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);padding:.75rem 1.4rem" onclick=runAutoChecks()>▶ Run auto-checks with these inputs</button>
+<button class=ghost onclick=skipAllGroups()>Skip all groups (NOT VERIFIED)</button></p>
+<div id=autoout></div></section>
+<section class=card><h2 style="margin-top:0">STEP 4b — Remaining questions, one at a time</h2>
+<p class=mut>Only what auto-check could not verify. Answer one by one — tap an answer and the next question slides in. Skipped = NOT VERIFIED.</p>
 <div id=qone></div>
 <details><summary>All questions at once (advanced)</summary>
 <h3>Things that cannot be scanned</h3><div id=quiz></div>
@@ -2223,7 +2275,8 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <button class=next onclick=goStep(5)>Continue: report →</button></div></div>
 <div class=wstep id=step5>
 <section class=card><h2 style="margin-top:0">STEP 5 — Final report</h2>
-<p class=mut>Everything collected — access audit, scan, live/packets, answers — becomes one professional report: score, hop/worm risk, missing security, 7/30/90-day fix plan.</p>
+<p class=mut>Everything collected — access audit, scan, live/packets, auto-check inputs, answers — becomes one professional report: score, hop/worm risk, missing security, 7/30/90-day fix plan.</p>
+<div id=reportgate></div>
 
 <button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=report()>📄 Build final report</button>
 <div class=bar><div class=fill id=rfill></div></div><p id=rmsg></p><div id=out></div></section>
@@ -2246,7 +2299,7 @@ document.getElementById('modules').innerHTML=MODULES.map(m=>
 function sentinelAnswers(){const o={};MODULES.forEach(m=>m.checks.forEach(c=>{
  const v=document.getElementById('m_'+m.id+'.'+c.key).value;
  if(v!=='not_verified')o[m.id+'.'+c.key]=v;}));return o;}
-const WSTEPS=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Questions','5 · Report'];
+const WSTEPS=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Inputs + auto-check','5 · Report'];
 let curStep=1;const doneSteps=new Set();
 function renderStepper(){
  document.getElementById('stepper').innerHTML=WSTEPS.map((t,i)=>{
@@ -2277,28 +2330,123 @@ MODULES.forEach(m=>m.checks.forEach(c=>QUESTIONS.push({group:m.name+' · '+c.sev
  opts:[['pass','✅ Pass'],['partial','◐ Partial'],['fail','❌ Fail'],['not_verified','? Not verified'],['na','— N/A']]})));
 let qi=0;const qAnswered=new Set();
 function qVal(q){const el=document.getElementById(q.sel);return el?el.value:'';}
+function activeQuestions(){
+ const auto=window._autoQ||new Set();
+ return QUESTIONS.filter(q=>!auto.has(q.sel));
+}
 function renderQuestion(){
  const box=document.getElementById('qone');if(!box)return;
- if(qi>=QUESTIONS.length){
-  box.innerHTML=`<div class=qcard><div class=donebadge>🎉</div><p class=qtext style="text-align:center">All ${QUESTIONS.length} questions done — ${qAnswered.size} answered.</p>
+ const QS=activeQuestions();
+ if(qi>=QS.length){
+  box.innerHTML=`<div class=qcard><div class=donebadge>🎉</div><p class=qtext style="text-align:center">All ${QS.length} remaining questions done — ${qAnswered.size} answered.</p>
   <p class=mut style="text-align:center">Unanswered items stay NOT VERIFIED in the report.</p>
   <div class=wnav><button class=ghost onclick="qi=0;renderQuestion()">↻ Review from start</button>
   <button class=next onclick=goStep(5)>Build report →</button></div></div>`;return;}
- const q=QUESTIONS[qi],v=qVal(q),pct=Math.round(100*qi/QUESTIONS.length);
+ const q=QS[qi],v=qVal(q),pct=Math.round(100*qi/QS.length);
  box.innerHTML=`<div class=qbar><div class=qfill style="width:${pct}%"></div></div>
- <p class=mut>Question ${qi+1} / ${QUESTIONS.length} · ${qAnswered.size} answered</p>
+ <p class=mut>Question ${qi+1} / ${QS.length} · ${qAnswered.size} answered</p>
  <div class=qcard><div class=qgroup>${esc(q.group)}</div><div class=qtext>${esc(q.text)}</div>
  <div class=qopts>${q.opts.map(o=>`<button class="qopt ${v===o[0]&&qAnswered.has(qi)?'sel':''}" onclick="answerQ('${o[0]}')">${o[1]}</button>`).join('')}</div>
  <div class=wnav><button class=ghost ${qi===0?'disabled':''} onclick="qi--;renderQuestion()">← Previous</button>
  <span><button class=ghost onclick="qi++;renderQuestion()">Skip</button>
- <button class=ghost onclick="qi=${QUESTIONS.length};renderQuestion()">Skip rest → report</button></span></div></div>`;
+ <button class=ghost onclick="qi=${QS.length};renderQuestion()">Skip rest → report</button></span></div></div>`;
 }
 function answerQ(v){
- const q=QUESTIONS[qi],el=document.getElementById(q.sel);
+ const q=activeQuestions()[qi],el=document.getElementById(q.sel);
  if(el)el.value=v;
  qAnswered.add(qi);renderQuestion();
  setTimeout(()=>{qi++;renderQuestion();},280);
 }
+/* v8: input groups for auto-check + report gate */
+const INPUT_GROUPS=__INPUT_GROUPS__;
+window._auto=null;window._autoDone=new Set();
+function renderInputGroups(){
+ const box=document.getElementById('inputgroups');if(!box)return;
+ box.innerHTML=INPUT_GROUPS.map(g=>`<details class=guide ${g.id==='endpoint'?'open':''}>
+  <summary><b>${esc(g.title)}</b> <span id="gstat_${g.id}" class="pill down">not run</span><br>
+  <small>Unlocks: ${esc((g.unlocks||[]).join(', '))}</small></summary>
+  <p class=mut>${esc(g.asks)}</p>
+  ${g.fields.map(f=>`<label>${esc(f.label)} <input id="in_${g.id}_${f.key}" ${f.secret?'type=password autocomplete=off':''} value="${esc(f.default||'')}" size=34></label><br>`).join('')}
+  ${g.id==='endpoint'?'<button class=ghost onclick=fillTargets(\'endpoint\',[22,5985,5986,445,3389])>Auto-fill targets from scan</button>':''}
+  ${g.id==='cctv'?'<button class=ghost onclick=fillTargets(\'cctv\',[554])>Auto-fill targets from scan</button>':''}
+  ${g.id==='siem'?'<button class=ghost onclick=syslogStart()>▶ Start syslog listener</button> <button class=ghost onclick=syslogStop()>Stop</button> <button class=ghost onclick=syslogStatus()>Listener status</button><div id=syslogout></div>':''}
+  <label><input type=checkbox id="skip_${g.id}"> Skip this group (items stay NOT VERIFIED)</label>
+  <div id="gout_${g.id}"></div></details>`).join('');
+ renderGate();
+}
+function fillTargets(gid,ports){
+ const ips=devices.filter(d=>(d.open_ports||[]).some(p=>ports.includes(p))).map(d=>d.ip);
+ document.getElementById('in_'+gid+'_targets').value=ips.join(', ');
+ alert(ips.length?ips.length+' target(s) filled from scan':'No matching devices in scan yet — scan first (STEP 2)');
+}
+function collectInputs(){
+ const inputs={},skip=[];
+ INPUT_GROUPS.forEach(g=>{
+  if(document.getElementById('skip_'+g.id).checked){skip.push(g.id);return;}
+  inputs[g.id]={};
+  g.fields.forEach(f=>{inputs[g.id][f.key]=document.getElementById('in_'+g.id+'_'+f.key).value;});
+ });
+ return {inputs,skip};
+}
+function clearSecrets(){
+ INPUT_GROUPS.forEach(g=>g.fields.forEach(f=>{
+  if(f.secret)document.getElementById('in_'+g.id+'_'+f.key).value='';}));
+}
+function renderGate(){
+ const total=INPUT_GROUPS.length,done=window._autoDone.size;
+ const html=`<div class=qbar><div class=qfill style="width:${total?Math.round(100*done/total):100}%"></div></div>
+ <p class=mut>Auto-check gate: <b>${done}/${total}</b> input groups checked or explicitly skipped. Report unlocks when all groups are decided.</p>`;
+ const gb=document.getElementById('gatebar');if(gb)gb.innerHTML=html;
+ const rg=document.getElementById('reportgate');
+ if(rg)rg.innerHTML=done>=total?'<p>✅ Auto-check gate complete — report can be built.</p>'
+  :`<div class=alert>🔒 Report locked: ${total-done} input group(s) still undecided. Go to STEP 4, run auto-checks or skip each group.</div>`;
+}
+async function runAutoChecks(){
+ const {inputs,skip}=collectInputs();
+ document.getElementById('autoout').innerHTML='<p>Auto-checking (read-only logins)…</p>';
+ const s=await (await fetch('/api/auto-check',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({inputs,skip,devices})})).json();
+ clearSecrets();
+ if(s.error){document.getElementById('autoout').innerHTML='<div class=alert>'+esc(s.error)+'</div>';return;}
+ window._auto=s;window._autoDone=new Set(s.groups_done||[]);
+ (s.groups||[]).forEach(g=>{
+  const st=document.getElementById('gstat_'+g.id);
+  if(st){st.textContent=g.status;st.className='pill '+(g.status==='checked'?'up':'down');}
+  const out=document.getElementById('gout_'+g.id);
+  if(out)out.innerHTML='<ul>'+(g.findings||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>'
+   +((g.needs_enabling||[]).length?'<b>Needs enabling / next:</b><ul>'+g.needs_enabling.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'');
+ });
+ /* auto evidence fills the questionnaire selects; those questions disappear */
+ Object.entries(s.answers||{}).forEach(([k,v])=>{const el=document.getElementById('q_'+k);if(el)el.value=v;});
+ Object.entries(s.sentinel_answers||{}).forEach(([k,v])=>{const el=document.getElementById('m_'+k);if(el&&v!=='not_verified')el.value=v;});
+ const autoQ=new Set([...Object.keys(s.answers||{}).map(k=>'q_'+k),
+  ...Object.keys(s.sentinel_answers||{}).filter(k=>s.sentinel_answers[k]!=='not_verified').map(k=>'m_'+k)]);
+ window._autoQ=autoQ;qi=0;
+ document.getElementById('autoout').innerHTML=
+  `<p>✅ Auto-check done: <b>${(s.auto_verified_controls||[]).length}</b> controls + <b>${(s.auto_verified_sentinel||[]).length}</b> enterprise checks auto-verified. Remaining questions below are only what could not be auto-verified.</p>`;
+ renderGate();renderQuestion();
+}
+function skipAllGroups(){
+ INPUT_GROUPS.forEach(g=>{document.getElementById('skip_'+g.id).checked=true;});
+ runAutoChecks();
+}
+async function syslogStart(){
+ const port=+document.getElementById('in_siem_port').value||5514;
+ const owner=document.getElementById('downer').value||document.getElementById('owner').value||'';
+ if(!owner){alert('Owner/company name needed first (STEP 1 or STEP 3)');return;}
+ const s=await (await fetch('/api/syslog/start',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({port,consent_owner:owner})})).json();
+ showSyslog(s);
+}
+async function syslogStop(){showSyslog(await (await fetch('/api/syslog/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json());}
+async function syslogStatus(){showSyslog(await (await fetch('/api/syslog/status',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json());}
+function showSyslog(s){
+ const el=document.getElementById('syslogout');if(!el)return;
+ el.innerHTML=s.error&&!s.running?'<div class=alert>'+esc(s.error)+'</div>'
+  :`<p><span class="pill ${s.running?'up':'down'}">${s.running?'LISTENING':'STOPPED'}</span> UDP ${s.port||'-'} · events <b>${s.total_events||0}</b> · sources: ${esc(Object.keys(s.sources||{}).join(', ')||'none yet')}</p>
+    <p class=mut>Point MikroTik System &gt; Logging &gt; Actions &gt; remote, firewall and servers' syslog to <b>this PC IP : ${s.port||5514}</b> (UDP), allow the port in this PC's firewall, wait ~1 minute, then Run auto-checks.</p>`;
+}
+renderInputGroups();
 renderStepper();document.getElementById('step1').classList.add('active');
 async function installparamiko(btn){btn.disabled=true;const o=document.getElementById('paramikoout');
  o.textContent='Installing paramiko… (one time)';
@@ -2458,11 +2606,14 @@ async function deepaudit(){
  '<h3>All-device traffic</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(s.flow_analysis.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table><ul>'+(s.flow_analysis.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul><p>'+s.privacy+'</p>';
 }
 async function report(){
+ if(window._autoDone.size<INPUT_GROUPS.length){
+  alert('Report locked: STEP 4 auto-check gate incomplete — run auto-checks or skip each input group first.');
+  goStep(4,true);return;}
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
  const fill=document.getElementById('rfill'),msg=document.getElementById('rmsg');
  fill.style.width='30%';msg.textContent='30% — scoring 28 enterprise modules…';
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null,netwatch:window._netwatch||null,osint:window._osint||null,honeypot:window._honeypot||null,live_view:window._live||null})});
+  body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null,netwatch:window._netwatch||null,osint:window._osint||null,honeypot:window._honeypot||null,live_view:window._live||null,auto_checks:window._auto||null,require_gate:true})});
  fill.style.width='100%';msg.textContent='100% — report ready ✓';
  doneSteps.add(5);renderStepper();
  document.getElementById('out').innerHTML='<div class=donebadge>✅</div>'+await r.text();
@@ -2482,8 +2633,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             ip = local_ip(); cidr = ip.rsplit(".",1)[0] + ".0/24"
             page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
-                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)).replace("__PCIP__", ip))
+                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)).replace("__PCIP__", ip).replace("__INPUT_GROUPS__", json.dumps(INPUT_GROUPS)))
             self._send(page, "text/html; charset=utf-8")
+        elif self.path == "/api/input-groups":
+            self._send(json.dumps({"groups":INPUT_GROUPS,"count":len(INPUT_GROUPS)}))
         elif self.path == "/api/modules":
             self._send(json.dumps({"modules":SENTINEL_MODULES,"count":len(SENTINEL_MODULES)}))
         elif self.path.startswith("/api/progress"):
@@ -2543,6 +2696,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(HONEYPOT.stop()))
             elif self.path == "/api/honeypot/status":
                 self._send(json.dumps(HONEYPOT.status()))
+            elif self.path == "/api/auto-check":
+                if not run_auto_checks:
+                    return self._send(json.dumps({"error":"collectors unavailable"}), code=500)
+                result = run_auto_checks(body.get("inputs") or {},
+                                         body.get("devices") or [],
+                                         skip=body.get("skip") or [])
+                body = None  # drop credential references
+                self._send(json.dumps(result))
+            elif self.path == "/api/syslog/start":
+                self._send(json.dumps(SYSLOG.start(body.get("port",5514),
+                    consent_owner=body.get("consent_owner",""))))
+            elif self.path == "/api/syslog/stop":
+                self._send(json.dumps(SYSLOG.stop()))
+            elif self.path == "/api/syslog/status":
+                self._send(json.dumps(SYSLOG.status()))
             elif self.path == "/api/app-test":
                 self._send(json.dumps(app_usage_test()))
             elif self.path == "/api/flow-collect":
@@ -2560,7 +2728,11 @@ class Handler(BaseHTTPRequestHandler):
                 res=sentinel_section(body.get("devices",[]),{},{"sentinel_answers":body.get("sentinel_answers")}) or {"findings":[],"overall_score":0,"rating":"-","audit_coverage":0}
                 self._send(json.dumps({"answer":analyst_ask(body.get("question",""),res) if analyst_ask else "analyst unavailable","sentinel":res}))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access"),"sentinel_answers":body.get("sentinel_answers"),"netwatch":body.get("netwatch"),"osint":body.get("osint"),"honeypot":body.get("honeypot") or HONEYPOT.status(),"live_view":body.get("live_view")})
+                if body.get("require_gate"):
+                    ac = body.get("auto_checks") or {}
+                    if not ac.get("gate_complete"):
+                        return self._send(json.dumps({"error":"auto-check gate incomplete: run STEP 4 auto-checks or skip each input group before the report"}), code=400)
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"auto_checks":body.get("auto_checks"),"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access"),"sentinel_answers":body.get("sentinel_answers"),"netwatch":body.get("netwatch"),"osint":body.get("osint"),"honeypot":body.get("honeypot") or HONEYPOT.status(),"live_view":body.get("live_view")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -2614,8 +2786,29 @@ def main(argv=None):
     php = sub.add_parser("honeypot", help="decoy-port honeypot on this PC (consent required)")
     php.add_argument("--authorized",action="store_true"); php.add_argument("--consent-owner",required=True)
     php.add_argument("--ports",default="2222,2323,8081,33890"); php.add_argument("--duration",type=int,default=60)
+    pin = sub.add_parser("inputs", help="list inputs the wizard asks for auto-check (v8)")
+    psy = sub.add_parser("syslog", help="SIEM syslog listener on this PC (metadata only)")
+    psy.add_argument("--authorized",action="store_true"); psy.add_argument("--consent-owner",required=True)
+    psy.add_argument("--port",type=int,default=5514); psy.add_argument("--duration",type=int,default=60)
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "inputs":
+        for g in INPUT_GROUPS:
+            print(f"[{g['id']}] {g['title']}")
+            print("  asks:", g["asks"])
+            print("  fields:", ", ".join(f["key"]+(" (secret)" if f.get("secret") else "") for f in g["fields"]))
+            print("  unlocks:", ", ".join(g["unlocks"]))
+        print(len(INPUT_GROUPS),"input groups"); return 0
+    if a.cmd == "syslog":
+        if not a.authorized:
+            print("Refusing: pass --authorized only for networks you own / may assess."); return 2
+        res=SYSLOG.start(a.port, consent_owner=a.consent_owner)
+        print(json.dumps(res, indent=2))
+        if not res.get("ok"): return 2
+        print(f"Point MikroTik/firewall/server syslog (UDP) at this PC IP:{a.port}")
+        try: time.sleep(max(1,a.duration))
+        except KeyboardInterrupt: pass
+        print(json.dumps(SYSLOG.stop(), indent=2)); return 0
     if a.cmd == "osint":
         print(json.dumps(osint_enrich(a.targets, online=a.online), indent=2)); return 0
     if a.cmd in ("netwatch","honeypot") and not a.authorized:
