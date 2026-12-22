@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v8.1.0 — authorized defensive LAN audit.
+"""Local Network Auditor v8.2.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "8.1.0"
+VERSION = "8.2.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -111,9 +111,27 @@ MIKROTIK_REST = ["/rest/system/resource","/rest/system/identity",
  "/rest/ip/service","/rest/user","/rest/ip/firewall/filter",
  "/rest/system/package/update"]
 
+def normalize_target_ip(value):
+    """Accept what people actually paste: ' 192.168.13.1 ', a URL
+    'https://192.168.13.1:443/', '192.168.13.1/24', '[::1]:443',
+    Bengali/full-width digits. Returns bare IP string or ''."""
+    t = str(value or "").strip()
+    # Bengali (০-৯) and full-width digits/dots -> ASCII
+    t = t.translate({0x09E6+i: str(i) for i in range(10)})
+    t = t.translate({0xFF10+i: str(i) for i in range(10)})
+    t = t.replace("．", ".").replace("：", ":").replace("／", "/")
+    t = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", t)   # scheme
+    t = t.split("/")[0].split("?")[0].split("#")[0].strip()  # path/CIDR/query
+    if "@" in t: t = t.rsplit("@", 1)[1]                # user@host
+    if t.startswith("[") and "]" in t:                  # [ipv6]:port
+        t = t[1:t.index("]")]
+    elif t.count(":") == 1:                             # ipv4:port
+        t = t.split(":")[0]
+    return t.strip().rstrip(".")
+
 def is_private(ip):
     try:
-        a = ipaddress.ip_address(ip)
+        a = ipaddress.ip_address(normalize_target_ip(ip))
         return a.is_private or a.is_loopback
     except ValueError:
         return False
@@ -1745,6 +1763,7 @@ ROS_READONLY = {"/system/resource/print","/ip/service/print","/ip/firewall/conne
 def mikrotik_api_audit(ip, username, password, enable_wwwssl=False, api_factory=None):
     """REST-independent MikroTik audit via API-SSL 8729 then API 8728.
     Returns (section, flows, data). Never raises."""
+    ip=normalize_target_ip(ip)
     sec={"title":f"MikroTik API audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
     flows=[]; data={}
     if not is_private(ip):
@@ -1812,6 +1831,7 @@ def webfig_probe(ip, timeout=3):
 def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True,enable_wwwssl=False,api_factory=None,ssh_fn=None):
     """Full read-only MikroTik audit: REST deep + conntrack/DHCP/ARP/
     firewall/queue + Torch attempt. Never fails; partial with guidance."""
+    ip=normalize_target_ip(ip)
     sec={"title":f"MikroTik full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
     flows=[]; data={}
     if not is_private(ip):
@@ -2057,7 +2077,7 @@ def deep_access_audit(profile,fetch=None):
                 "sections":[],"sources":[],"flow_analysis":analyze_flows([])}
     sections=[]; flows=[]; sources=[]
     for t in profile.get("targets",[]) or []:
-        kind=str(t.get("kind") or "mikrotik").lower(); ip=str(t.get("ip") or "")
+        kind=str(t.get("kind") or "mikrotik").lower(); ip=normalize_target_ip(t.get("ip") or "")
         user=str(t.get("username") or ""); pw=str(t.get("password") or ""); token=str(t.get("token") or "")
         try:
             if kind=="mikrotik":
@@ -2622,7 +2642,7 @@ async function deepaudit(){
  if(!document.getElementById('dconsent').checked||!document.getElementById('downer').value){alert('Consent + owner required');return;}
  document.getElementById('deepout').textContent='Deep audit running (read-only)…';
  const body={consent_owner:document.getElementById('downer').value,
-  targets:[{kind:document.getElementById('dkind').value,ip:document.getElementById('dip').value,
+  targets:[{kind:document.getElementById('dkind').value,ip:document.getElementById('dip').value.trim(),
    username:document.getElementById('duser').value,password:document.getElementById('dpass').value,enable_wwwssl:document.getElementById('denable').checked}],
   netflow:{enabled:document.getElementById('dnf').checked,port:+document.getElementById('dnfport').value,duration:+document.getElementById('dnfdur').value}};
  document.getElementById('dpass').value='';

@@ -1,4 +1,4 @@
-# Local Network Auditor v8.1 — by Infrizo IT Solutions
+# Local Network Auditor v8.2 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,6 +8,12 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
+
+## v8.2 — private-IP paste fix
+- MikroTik full-access audit no longer refuses `192.168.13.1` when pasted
+  with a trailing space, as a URL (`https://192.168.13.1:443/`), with a
+  port/CIDR suffix, or with Bengali digits — target IP is normalized first.
+  Public IPs are still refused.
 
 ## v8.1 — step-by-step guide inside every input group (Bengali+English)
 

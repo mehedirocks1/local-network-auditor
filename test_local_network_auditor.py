@@ -6,6 +6,18 @@ class T(unittest.TestCase):
     def test_private_only(self):
         self.assertTrue(m.is_private("192.168.13.1"))
         self.assertFalse(m.is_private("8.8.8.8"))
+    def test_private_paste_tolerant(self):
+        # v8.2 regression: trailing space / URL / port used to be refused
+        for v in [" 192.168.13.1 ", "https://192.168.13.1:443/",
+                  "192.168.13.1:8729", "192.168.13.1/24", "১৯২.১৬৮.১৩.১"]:
+            self.assertTrue(m.is_private(v), v)
+            self.assertEqual(m.normalize_target_ip(v), "192.168.13.1")
+        self.assertFalse(m.is_private(" https://8.8.8.8:443/ "))
+        sec, flows, _ = m.mikrotik_deep_audit(
+            " https://192.168.13.1:443/ ", "admin", "x",
+            fetch=lambda url, u, pw: {"version": "7.x"})
+        self.assertNotIn("Refused", " ".join(sec["findings"]))
+        self.assertIn("192.168.13.1", sec["title"])
         with self.assertRaises(ValueError):
             m.discover("8.8.8.0/24")
     def test_fingerprint_mikrotik(self):
@@ -408,7 +420,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"8.1.0")
+        self.assertEqual(m.VERSION,"8.2.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -509,7 +521,7 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"8.1.0")
+        self.assertEqual(m.VERSION,"8.2.0")
 
 
 class V8AutoCheckTests(unittest.TestCase):
@@ -719,4 +731,4 @@ class V81GuideTests(unittest.TestCase):
             self.assertIn(n,page)
         self.assertEqual(m.main(["guides","identity"]),0)
         self.assertEqual(m.main(["guides","bogus"]),2)
-        self.assertEqual(m.VERSION,"8.1.0")
+        self.assertEqual(m.VERSION,"8.2.0")

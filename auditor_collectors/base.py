@@ -21,9 +21,24 @@ def strip_secrets(obj):
     return obj
 
 
+def normalize_target_ip(value):
+    """Same paste-tolerant normalization as the main auditor."""
+    t = str(value or "").strip()
+    t = t.translate({0x09E6+i: str(i) for i in range(10)})
+    t = t.translate({0xFF10+i: str(i) for i in range(10)})
+    t = t.replace("．", ".").replace("：", ":").replace("／", "/")
+    t = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", t)
+    t = t.split("/")[0].split("?")[0].split("#")[0].strip()
+    if "@" in t: t = t.rsplit("@", 1)[1]
+    if t.startswith("[") and "]" in t:
+        t = t[1:t.index("]")]
+    elif t.count(":") == 1:
+        t = t.split(":")[0]
+    return t.strip().rstrip(".")
+
 def is_private(ip):
     try:
-        a = ipaddress.ip_address(str(ip).strip())
+        a = ipaddress.ip_address(normalize_target_ip(ip))
         return a.is_private or a.is_loopback
     except ValueError:
         return False
@@ -33,7 +48,7 @@ def parse_targets(text, devices=None, ports=(), categories=(), limit=50):
     """Manual comma/space list wins; else auto-pick from scan devices."""
     out = []
     for tok in re.split(r"[,\s;]+", str(text or "")):
-        tok = tok.strip()
+        tok = normalize_target_ip(tok)
         if tok and is_private(tok) and tok not in out:
             out.append(tok)
     if not out and devices:
