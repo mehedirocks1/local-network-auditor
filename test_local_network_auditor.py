@@ -223,3 +223,32 @@ class V31Tests(unittest.TestCase):
         rm=rep["remediation_roadmap"]
         for k in ("7_days","30_days","90_days"): self.assertTrue(rm[k],k)
         self.assertIn("WhatsApp", " ".join(rm["7_days"]))
+
+class V35FlowTests(unittest.TestCase):
+    def test_whatsapp_call_vs_message(self):
+        a=m.analyze_flows(m.demo_flows())
+        pats=[s["pattern"] for s in a["whatsapp_sessions"]]
+        self.assertIn("voice/video call pattern",pats); self.assertIn("messaging pattern",pats)
+        self.assertTrue(a["per_device"]); self.assertTrue(a["per_app"])
+        self.assertIn("no contact/content",a["whatsapp_sessions"][0]["summary"])
+    def test_anomaly_beacon_dns_exfil_scan(self):
+        flows=m.demo_flows()
+        flows.append({"src":"192.168.13.60","dst":"198.51.100.7","dst_port":443,"proto":"TCP","bytes":30000000,"bytes_out":29000000,"bytes_in":1000000,"start":0,"end":300})
+        for port in range(20,40):
+            flows.append({"src":"192.168.13.70","dst":"192.168.13.10","dst_port":port,"proto":"TCP","bytes":100,"start":port,"end":port})
+        dns=["aGVsbG8td29ybGQtdGhpcy1pcy1hLWxvbmctdHVubmVs.example.com"]*6
+        types={h["type"] for h in m.analyze_flows(flows,dns_queries=dns)["anomaly_hints"]}
+        self.assertIn("beaconing-like regularity",types); self.assertIn("DNS tunneling indicators",types)
+        self.assertIn("data-exfiltration shape",types); self.assertIn("internal port-scan pattern",types)
+    def test_collect_requires_consent_and_netstat_parse(self):
+        self.assertFalse(m.collect_flows(1,"")["ok"])
+        flows=m.parse_netstat("TCP 192.168.13.45:51000 157.240.1.60:443 ESTABLISHED 1234\nUDP 192.168.13.45:50000 8.8.8.8:53 * 99")
+        self.assertEqual(len(flows),2); self.assertEqual(flows[0]["dst_port"],443)
+    def test_collect_netstat_fallback_mocked(self):
+        class R: stdout="TCP 192.168.13.45:51000 157.240.1.60:443 ESTABLISHED 1"
+        res=m.collect_flows(1,"Mehedi (owner)",runner=lambda c,t:R(),which=lambda x:"/bin/"+x if x=="netstat" else None)
+        self.assertTrue(res["ok"]); self.assertIn("netstat",res["method"]); self.assertEqual(res["analysis"]["flows"],1)
+    def test_report_includes_flow(self):
+        rep=m.build_report([],{},extra={"skip_app_test":True,"flows":m.demo_flows()})
+        page=m.report_html(rep); self.assertIn("Flow metadata",page); self.assertIn("WhatsApp voice/video call pattern",page)
+        self.assertIn(b"Flow metadata",m.report_pdf(rep))

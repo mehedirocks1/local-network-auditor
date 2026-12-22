@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v3.1.0 — authorized defensive LAN audit.
+"""Local Network Auditor v3.5.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -11,13 +11,13 @@ backup policy...). CISA-aligned scoring. Python standard library only.
 Safety: private/loopback targets only, --authorized required, no
 exploitation, no credential guessing, no config changes.
 """
-import argparse, base64, concurrent.futures, html, ipaddress, json, os
+import argparse, base64, concurrent.futures, csv, html, ipaddress, json, math, os, shutil, statistics
 import re, socket, ssl, subprocess, sys, threading, time, urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "3.1.0"
+VERSION = "3.5.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -956,7 +956,7 @@ def build_report(devices, answers, extra=None):
       "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
       "login_checks":extra.get("login_checks",[]),
       "missing_infrastructure":missing_infrastructure(devices,answers,extra.get("endpoint_local")),
-      "app_usage":app_usage,
+      "app_usage":app_usage,"flow_analysis":extra.get("flow_analysis") or analyze_flows(extra.get("flows") or []),
       "remediation_roadmap":remediation_roadmap(missing,devices,app_usage,proto),"live_view":extra.get("live_view"),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
@@ -1031,6 +1031,14 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <p>{html.escape((rep.get('app_usage') or {}).get('note','App test auto-run attempted; no results — check DNS/egress.'))}</p>
 <table><tr><th>App</th><th>Host</th><th>Reachable</th><th>TCP ms</th><th>Method</th><th>Quality</th></tr>
 {''.join(f"<tr><td>{html.escape(r['app'])}</td><td>{html.escape(r['host'])}</td><td>{r['reachable']}</td><td>{r['tcp_ms']}</td><td>{html.escape(str(r.get('method') or '-'))}</td><td>{html.escape(r['quality'])}</td></tr>" for r in (rep.get('app_usage') or {}).get('results',[]))}</table>
+<h2>Flow metadata &amp; app activity (header-only, no content)</h2>
+<p>{html.escape((rep.get('flow_analysis') or {}).get('privacy',''))} Flows: {(rep.get('flow_analysis') or {}).get('flows',0)}</p>
+<table><tr><th>Device</th><th>MB</th><th>Avg kbps</th><th>Flows</th></tr>
+{''.join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in (rep.get('flow_analysis') or {}).get('per_device',[]))}</table>
+<table><tr><th>App</th><th>MB</th><th>Avg kbps</th><th>Flows</th></tr>
+{''.join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in (rep.get('flow_analysis') or {}).get('per_app',[]))}</table>
+<ul>{''.join(f"<li>{html.escape(x['summary'])}</li>" for x in (rep.get('flow_analysis') or {}).get('whatsapp_sessions',[])) or '<li>No WhatsApp flow pattern in window.</li>'}</ul>
+<h3>Anomaly hints (metadata only)</h3><ul>{''.join(f"<li><b>{html.escape(h['type'])}</b> [{html.escape(h['severity'])}] {html.escape(h.get('evidence',''))} — {html.escape(h.get('fix',''))}</li>" for h in (rep.get('flow_analysis') or {}).get('anomaly_hints',[])) or '<li>None in window.</li>'}</ul>
 <h2>Remediation roadmap</h2>
 {''.join(f"<h3>{label}</h3><ul>"+"".join(f"<li>{html.escape(x)}</li>" for x in (rep.get('remediation_roadmap') or remediation_roadmap(rep.get('missing_controls',[]),rep.get('devices',[]),rep.get('app_usage'),rep.get('protocol_findings',[]))).get(key,[]))+"</ul>" for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")))}
 <footer><small>Authorized defensive audit only. Aligned with CISA Cybersecurity Performance Goals.
@@ -1066,6 +1074,12 @@ def report_pdf(rep):
     lines += ["", "App usage test (auto-run):"]
     lines += [f" - {r['app']} {r['host']} reachable={r['reachable']} {r['tcp_ms']}ms {r.get('method') or ''} {r['quality']}"
               for r in (rep.get("app_usage") or {}).get("results",[])] or [" - attempted, no results (check DNS/egress)"]
+    fa=rep.get("flow_analysis") or {}
+    lines += ["", f"Flow metadata (header-only, no content): {fa.get('flows',0)} flows"]
+    lines += [f" - device {d['name']} {d['mb']} MB avg {d['avg_kbps']} kbps" for d in fa.get("per_device",[])]
+    lines += [f" - app {d['name']} {d['mb']} MB avg {d['avg_kbps']} kbps" for d in fa.get("per_app",[])]
+    lines += [" - "+x["summary"] for x in fa.get("whatsapp_sessions",[])]
+    lines += [f" - ANOMALY {h['type']} [{h['severity']}] {h.get('evidence','')}" for h in fa.get("anomaly_hints",[])] or [" - no anomaly hints in window"]
     rm = rep.get("remediation_roadmap") or remediation_roadmap(rep.get("missing_controls",[]))
     lines += ["", "Remediation roadmap:"]
     for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")):
@@ -1120,6 +1134,232 @@ def report_pdf(rep):
             f"startxref\n{xref}\n%%EOF\n").encode()
     return bytes(out)
 
+
+# ---------------- Phase 1: packet metadata / flow visibility (v3.5) ----------------
+# Header-only metadata: endpoints, ports, protocol, timing, byte/packet counts.
+# Payloads are never stored, parsed for content, or written to disk.
+APP_PATTERNS = [
+ ("WhatsApp", ("whatsapp.net","whatsapp.com","wa.me")),
+ ("YouTube", ("youtube.com","googlevideo.com","ytimg.com")),
+ ("Facebook", ("facebook.com","fbcdn.net","instagram.com")),
+ ("Zoom/Meet/Teams", ("zoom.us","meet.google.com","teams.microsoft.com","skype.com")),
+ ("Microsoft 365", ("microsoft.com","office.com","outlook.com")),
+ ("Google", ("google.com","gstatic.com","googleapis.com")),
+ ("Cloud backup", ("dropbox.com","drive.google.com","onedrive.com","backblaze.com")),
+ ("Software updates", ("windowsupdate.com","apple.com","ubuntu.com","debian.org")),
+]
+def classify_app(host="", dst="", dst_port=0, proto=""):
+    h=(host or "").lower()
+    for app, pats in APP_PATTERNS:
+        if any(x in h for x in pats): return app
+    if int(dst_port or 0)==53: return "DNS"
+    if int(dst_port or 0) in (3478,5349,19302) : return "Voice/video (STUN/TURN)"
+    return "Other/unknown"
+def normalize_flow(f):
+    def num(k, d=0):
+        try: return float(f.get(k, d) or d)
+        except Exception: return d
+    host=str(f.get("host") or f.get("sni") or f.get("dns_name") or "")
+    dst=str(f.get("dst") or f.get("dst_ip") or ""); src=str(f.get("src") or f.get("src_ip") or "")
+    dport=int(num("dst_port")); proto=str(f.get("proto") or f.get("protocol") or "TCP").upper()
+    start=num("start", num("ts")); end=num("end", start+num("duration"))
+    if end<start: end=start
+    by=int(num("bytes", num("byte_count"))); pk=int(num("packets", num("packet_count")))
+    return {"src":src,"dst":dst,"src_port":int(num("src_port")),"dst_port":dport,
+      "proto":proto,"host":host,"app":f.get("app") or classify_app(host,dst,dport,proto),
+      "bytes":by,"bytes_out":int(num("bytes_out", by if is_private(src) else 0)),
+      "bytes_in":int(num("bytes_in", by if not is_private(src) else 0)),
+      "packets":pk,"start":start,"end":end,"duration":round(end-start,3),
+      "tcp_flags":str(f.get("tcp_flags") or ""),"dns_query":str(f.get("dns_query") or "")}
+def _entropy(t):
+    if not t: return 0.0
+    from collections import Counter
+    n=len(t); return -sum((c/n)*math.log2(c/n) for c in Counter(t).values())
+def analyze_flows(flows, dns_queries=None):
+    """Metadata-only analysis: bandwidth, WhatsApp pattern, anomaly hints."""
+    flows=[normalize_flow(f) for f in (flows or [])]
+    if not flows:
+        return {"flows":0,"note":"No flow metadata collected yet. Run flow-collect with owner consent, or import flows JSON/CSV.",
+          "per_device":[],"per_app":[],"whatsapp_sessions":[],"anomaly_hints":[],
+          "privacy":"Header metadata only (IP/port/proto/time/bytes). Payload/content never stored."}
+    t0=min(f["start"] for f in flows); t1=max(f["end"] for f in flows); span=max(1.0,t1-t0)
+    dev={}; app={}
+    for f in flows:
+        for key,store in ((f["src"] or "unknown",dev),(f["app"],app)):
+            d=store.setdefault(key,{"name":key,"bytes":0,"bytes_out":0,"bytes_in":0,"packets":0,"flows":0})
+            d["bytes"]+=f["bytes"]; d["bytes_out"]+=f["bytes_out"]; d["bytes_in"]+=f["bytes_in"]
+            d["packets"]+=f["packets"]; d["flows"]+=1
+    def finish(store):
+        out=sorted(store.values(),key=lambda x:-x["bytes"])
+        for d in out:
+            d["mb"]=round(d["bytes"]/1e6,3); d["avg_kbps"]=round(d["bytes"]*8/span/1000,1)
+        return out
+    # WhatsApp sessions: group by src, gap >120s splits
+    wa=sorted([f for f in flows if f["app"]=="WhatsApp"],key=lambda x:x["start"])
+    sessions=[]; cur=None
+    for f in wa:
+        if cur is None or f["src"]!=cur["src"] or f["start"]-cur["end"]>120:
+            if cur: sessions.append(cur)
+            cur={"src":f["src"],"start":f["start"],"end":f["end"],"bytes":0,"packets":0,"udp_bytes":0,"flows":0}
+        cur["end"]=max(cur["end"],f["end"]); cur["bytes"]+=f["bytes"]; cur["packets"]+=f["packets"]; cur["flows"]+=1
+        if f["proto"]=="UDP": cur["udp_bytes"]+=f["bytes"]
+    if cur: sessions.append(cur)
+    for s_ in sessions:
+        dur=max(1.0,s_["end"]-s_["start"]); kbps=s_["bytes"]*8/dur/1000
+        udp_ratio=s_["udp_bytes"]/s_["bytes"] if s_["bytes"] else 0
+        # Call: sustained UDP media, steady-ish bitrate, >=20s. Message: small bursts.
+        if dur>=20 and udp_ratio>=0.5 and 20<=kbps<=3000:
+            kind="voice/video call pattern"
+        elif s_["bytes"]<500000 or dur<20:
+            kind="messaging pattern"
+        else:
+            kind="media/unknown WhatsApp activity"
+        s_.update(duration_s=round(dur,1),mb=round(s_["bytes"]/1e6,3),avg_kbps=round(kbps,1),
+          udp_ratio=round(udp_ratio,2),pattern=kind,
+          summary=f"WhatsApp {kind} from {s_['src'] or 'unknown'}, {round(dur)}s, ~{round(s_['bytes']/1e6,2)} MB (metadata only, no contact/content)")
+    hints=[]
+    # Beaconing: same src->dst:port, >=5, regular intervals
+    from collections import defaultdict
+    groups=defaultdict(list)
+    for f in flows: groups[(f["src"],f["dst"],f["dst_port"])].append(f["start"])
+    for (src,dst,port),ts in groups.items():
+        ts=sorted(ts)
+        if len(ts)>=5:
+            gaps=[b-a for a,b in zip(ts,ts[1:]) if b>a]
+            if len(gaps)>=4 and statistics.mean(gaps)>0:
+                cv=statistics.pstdev(gaps)/statistics.mean(gaps)
+                if cv<0.15:
+                    hints.append({"type":"beaconing-like regularity","severity":"medium","src":src,"dst":dst,"port":port,
+                      "evidence":f"{len(ts)} flows every ~{round(statistics.mean(gaps),1)}s (CV {round(cv,2)})",
+                      "fix":"Identify the process/device; regular C2-like beaconing vs legitimate keep-alive/update check."})
+    # DNS tunneling indicators
+    queries=list(dns_queries or [])+[f["dns_query"] for f in flows if f["dns_query"]]
+    long_q=[q for q in queries if len(q)>=50 or _entropy(q.split('.')[0])>=4.0]
+    dns_flows=[f for f in flows if f["dst_port"]==53]
+    if len(long_q)>=5 or (len(queries)>=50 and len(long_q)/max(1,len(queries))>0.2):
+        hints.append({"type":"DNS tunneling indicators","severity":"high","evidence":f"{len(long_q)}/{len(queries)} long/high-entropy DNS names",
+          "fix":"Force DNS through protective resolver, block direct outbound 53/DoH bypass, investigate source device."})
+    elif len(dns_flows)>=200:
+        hints.append({"type":"high DNS volume","severity":"medium","evidence":f"{len(dns_flows)} DNS flows in window",
+          "fix":"Check for tunneling/DGA/misconfigured app; enforce protective DNS."})
+    # Exfil shape: large sustained upload to rare dst
+    dst_counts=defaultdict(int)
+    for f in flows: dst_counts[f["dst"]]+=1
+    for f in flows:
+        if f["bytes_out"]>=20_000_000 and dst_counts[f["dst"]]<=3 and f["bytes_out"]>5*max(1,f["bytes_in"]):
+            hints.append({"type":"data-exfiltration shape","severity":"high","src":f["src"],"dst":f["dst"],
+              "evidence":f"{round(f['bytes_out']/1e6,1)} MB upload vs {round(f['bytes_in']/1e6,1)} MB download to rare destination",
+              "fix":"Verify backup/cloud-sync legitimacy; if unknown, isolate device and investigate."})
+    # Internal port-scan pattern
+    scan=defaultdict(set)
+    for f in flows:
+        if is_private(f["src"]) and is_private(f["dst"]): scan[(f["src"],f["dst"])].add(f["dst_port"])
+    for (src,dst),ports in scan.items():
+        if len(ports)>=15:
+            hints.append({"type":"internal port-scan pattern","severity":"medium","src":src,"dst":dst,
+              "evidence":f"{len(ports)} distinct ports probed inside LAN",
+              "fix":"Confirm authorized scanner; otherwise isolate source and check for malware/lateral movement."})
+    return {"flows":len(flows),"window_s":round(span,1),"per_device":finish(dev),"per_app":finish(app),
+      "whatsapp_sessions":sessions,"anomaly_hints":hints,"top_flows":sorted(flows,key=lambda x:-x["bytes"])[:20],
+      "privacy":"Header metadata only (IP/port/proto/time/bytes). Payload/content never stored, no contact/message/call content."}
+def parse_netstat(text):
+    flows=[]
+    for line in (text or "").splitlines():
+        m=re.search(r'\b(TCP|UDP)\b\s+(\S+)\s+(\S+)\s*(\S+)?',line,re.I)
+        if not m: continue
+        def split_ep(ep):
+            ep=ep.strip('[]')
+            if ep.count(':')>=1:
+                host,port=ep.rsplit(':',1)
+                return host.strip('[]'), int(port) if port.isdigit() else 0
+            return ep,0
+        src,sp=split_ep(m.group(2)); dst,dp=split_ep(m.group(3))
+        if dst in ('0.0.0.0','*','::') or dp==0: continue
+        flows.append({"src":src,"dst":dst,"src_port":sp,"dst_port":dp,"proto":m.group(1).upper(),
+          "bytes":0,"packets":1,"start":time.time(),"end":time.time()})
+    return flows
+def collect_flows(duration=10, consent_owner="", runner=None, which=None):
+    """Consent-gated header-only collection. tshark > scapy > netstat fallback."""
+    if not consent_owner:
+        return {"ok":False,"error":"consent required: name the network owner who authorized flow metadata collection",
+                "flows":[],"analysis":analyze_flows([])}
+    duration=max(1,min(int(duration or 10),300)); which=which or shutil.which
+    run=runner or (lambda cmd,timeout: subprocess.run(cmd,capture_output=True,text=True,timeout=timeout))
+    # tshark: fields only, snaplen small, no payload fields requested
+    if which("tshark"):
+        try:
+            cmd=["tshark","-a",f"duration:{duration}","-s","128","-T","fields","-E","separator=,",
+              "-e","frame.time_epoch","-e","ip.src","-e","ip.dst","-e","_ws.col.Protocol",
+              "-e","tcp.srcport","-e","tcp.dstport","-e","udp.srcport","-e","udp.dstport",
+              "-e","frame.len","-e","tls.handshake.extensions_server_name","-e","dns.qry.name"]
+            r=run(cmd,duration+15); flows=[]
+            for line in (r.stdout or "").splitlines():
+                c=line.split(',')
+                if len(c)<9: continue
+                proto="UDP" if c[6] or c[7] else "TCP"
+                flows.append({"start":float(c[0] or 0),"end":float(c[0] or 0),"src":c[1],"dst":c[2],
+                  "proto":proto,"src_port":int(c[4] or c[6] or 0),"dst_port":int(c[5] or c[7] or 0),
+                  "bytes":int(c[8] or 0),"packets":1,"host":c[9] if len(c)>9 else "",
+                  "dns_query":c[10] if len(c)>10 else ""})
+            return {"ok":True,"method":"tshark header-fields only (snaplen 128, payload discarded)",
+                    "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"analysis":analyze_flows(flows)}
+        except Exception as e:
+            pass  # fall through to netstat
+    # scapy optional, header only
+    try:
+        from scapy.all import sniff, IP, TCP, UDP  # type: ignore
+        flows=[]
+        def cb(pkt):
+            if IP in pkt:
+                proto="TCP" if TCP in pkt else "UDP" if UDP in pkt else "IP"
+                sp=pkt[TCP].sport if TCP in pkt else pkt[UDP].sport if UDP in pkt else 0
+                dp=pkt[TCP].dport if TCP in pkt else pkt[UDP].dport if UDP in pkt else 0
+                flows.append({"src":pkt[IP].src,"dst":pkt[IP].dst,"src_port":sp,"dst_port":dp,
+                  "proto":proto,"bytes":len(pkt),"packets":1,"start":float(pkt.time),"end":float(pkt.time)})
+                # payload intentionally not accessed/stored
+        sniff(timeout=duration,prn=cb,store=False)
+        return {"ok":True,"method":"scapy header-only (payload not accessed)","consent_owner":consent_owner,
+                "duration_s":duration,"flows":flows,"analysis":analyze_flows(flows)}
+    except Exception:
+        pass
+    # Windows/Linux fallback: connection snapshots (no bytes -> estimate note)
+    cmds=[["netstat","-ano"],["ss","-tunap"],["netstat","-tunap"],["netstat","-tun"]]
+    seen={}
+    end=time.time()+duration
+    while True:
+        for cmd in cmds:
+            if which(cmd[0]):
+                try:
+                    r=run(cmd,10)
+                    for f in parse_netstat(r.stdout or ""):
+                        k=(f["src"],f["dst"],f["src_port"],f["dst_port"],f["proto"])
+                        if k in seen: seen[k]["end"]=time.time(); seen[k]["packets"]+=1
+                        else: seen[k]=f
+                    break
+                except Exception: continue
+        if time.time()>=end: break
+        time.sleep(min(2,max(0,end-time.time())))
+    flows=list(seen.values())
+    return {"ok":True,"method":"netstat/ss connection snapshots (stdlib fallback; byte counts unavailable, duration/presence only — install tshark for byte-accurate flows)",
+            "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"analysis":analyze_flows(flows)}
+def load_flows(path):
+    text=open(path).read()
+    if path.lower().endswith(".csv"):
+        return list(csv.DictReader(text.splitlines()))
+    data=json.loads(text)
+    return data.get("flows",data) if isinstance(data,dict) else data
+def demo_flows():
+    now=time.time(); flows=[]
+    # WhatsApp messaging bursts + a call, YouTube, beacon, exfil shape (synthetic)
+    for i in range(6):
+        flows.append({"src":"192.168.13.45","dst":"157.240.1.60","dst_port":443,"proto":"TCP","host":"web.whatsapp.com","bytes":8000,"bytes_out":3000,"bytes_in":5000,"packets":12,"start":now+i*45,"end":now+i*45+2})
+    for i in range(30):
+        flows.append({"src":"192.168.13.45","dst":"157.240.1.61","dst_port":3478,"proto":"UDP","host":"mmg.whatsapp.net","bytes":90000,"bytes_out":45000,"bytes_in":45000,"packets":300,"start":now+600+i*10,"end":now+610+i*10})
+    flows.append({"src":"192.168.13.50","dst":"142.250.1.1","dst_port":443,"proto":"TCP","host":"www.youtube.com","bytes":45000000,"bytes_out":1000000,"bytes_in":44000000,"packets":30000,"start":now,"end":now+600})
+    for i in range(8):
+        flows.append({"src":"192.168.13.99","dst":"203.0.113.9","dst_port":8443,"proto":"TCP","host":"unknown.example","bytes":1200,"bytes_out":600,"bytes_in":600,"packets":4,"start":now+i*60,"end":now+i*60+1})
+    return flows
+
 # ---------------- Web UI with live progress ----------------
 JOBS = {}
 PAGE = """<!doctype html><html><head><meta charset=utf-8>
@@ -1142,6 +1382,14 @@ are used once in memory for read-only checks — never stored or logged.</p>
 <div id=liveview></div>
 <h2>App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
 <button onclick=apptest()>Test apps</button><div id=appout></div>
+<h2>Flow metadata collector (Phase 1)</h2>
+<p>Header-only: IP/port/protocol/time/bytes. <b>Payload, message and call content are never stored.</b>
+WhatsApp is reported only as messaging vs call <i>pattern</i> with time/volume.</p>
+<label><input type=checkbox id=consent> Network owner authorized this audit</label>
+<label>Owner name <input id=owner placeholder="owner / company"></label>
+<label>Seconds <input id=flowdur type=number value=15 min=1 max=300 size=5></label>
+<button onclick=flowcollect()>Collect flow metadata</button>
+<button onclick=flowdemo()>Demo flow analysis</button><div id=flowout></div>
 <h2>2. Things that cannot be scanned</h2><div id=quiz></div>
 <button onclick=report()>3. Build report</button><div id=out></div>
 <script>
@@ -1196,10 +1444,19 @@ async function apptest(){document.getElementById('appout').textContent='Testing�
  const s=await (await fetch('/api/app-test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
  document.getElementById('appout').innerHTML='<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>DNS ms</th><th>TCP ms</th><th>Quality</th></tr>'+
  s.results.map(r=>`<tr><td>${r.app}</td><td>${r.host}</td><td>${r.reachable?'✅':'❌'}</td><td>${r.dns_ms??'-'}</td><td>${r.tcp_ms??'-'}</td><td>${r.quality}</td></tr>`).join('')+'</table><p>'+s.note+'</p>';window._app=s;}
+function showflow(s){window._flow=s.analysis||s;const a=window._flow;
+ document.getElementById('flowout').innerHTML='<p>'+(s.method||'analysis')+' · flows '+a.flows+'</p>'+bars(Object.fromEntries((a.per_app||[]).map(d=>[d.name,Math.max(1,Math.round(d.mb*10))])))+
+ '<table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(a.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table>'+
+ '<ul>'+(a.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul>'+
+ '<h3>Anomaly hints</h3><ul>'+((a.anomaly_hints||[]).map(h=>'<li><b>'+h.type+'</b> ['+h.severity+'] '+h.evidence+'</li>').join('')||'<li>None</li>')+'</ul><p>'+a.privacy+'</p>';}
+async function flowcollect(){if(!document.getElementById('consent').checked||!document.getElementById('owner').value){alert('Owner consent + name required');return;}
+ document.getElementById('flowout').textContent='Collecting header metadata…';
+ const s=await (await fetch('/api/flow-collect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent_owner:document.getElementById('owner').value,duration:+document.getElementById('flowdur').value})})).json();showflow(s);}
+async function flowdemo(){const s=await (await fetch('/api/flow-demo',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();showflow(s);}
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers,app_usage:window._app||null})});
+  body:JSON.stringify({devices,answers,app_usage:window._app||null,flow_analysis:window._flow||null})});
  document.getElementById('out').innerHTML=await r.text();
 }
 </script></body></html>"""
@@ -1257,8 +1514,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(live_snapshot(body.get("devices",[]))))
             elif self.path == "/api/app-test":
                 self._send(json.dumps(app_usage_test()))
+            elif self.path == "/api/flow-collect":
+                self._send(json.dumps(collect_flows(body.get("duration",15), body.get("consent_owner",""))))
+            elif self.path == "/api/flow-demo":
+                self._send(json.dumps({"method":"synthetic demo flows","analysis":analyze_flows(demo_flows())}))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage")})
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -1286,13 +1547,27 @@ def main(argv=None):
     pm = sub.add_parser("mikrotik-check", help="partial MikroTik audit, REST optional")
     pm.add_argument("--authorized", action="store_true")
     pm.add_argument("--ip", required=True); pm.add_argument("--username", default="")
+    pf = sub.add_parser("flow-collect", help="header-only flow metadata (consent required)")
+    pf.add_argument("--authorized", action="store_true"); pf.add_argument("--consent-owner", required=True)
+    pf.add_argument("--duration", type=int, default=15); pf.add_argument("--json", default="")
+    pfa = sub.add_parser("flow-analyze", help="analyze flows JSON/CSV metadata")
+    pfa.add_argument("file")
     pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "flow-analyze":
+        print(json.dumps(analyze_flows(load_flows(a.file)), indent=2)); return 0
+    if a.cmd == "flow-collect":
+        if not a.authorized:
+            print("Refusing: pass --authorized only for networks you own / may assess."); return 2
+        res=collect_flows(a.duration, a.consent_owner)
+        print(json.dumps(res["analysis"], indent=2))
+        if a.json: open(a.json,"w").write(json.dumps(res,indent=2))
+        return 0 if res.get("ok") else 2
     if a.cmd == "app-test":
         print(json.dumps(app_usage_test(), indent=2)); return 0
     if a.cmd == "demo":
-        rep = build_report([], {})
+        rep = build_report([], {}, extra={"flows":demo_flows()})
         if a.pdf: open(a.pdf,"wb").write(report_pdf(rep)); print("PDF:", a.pdf)
         if a.html: open(a.html,"w").write(report_html(rep)); print("HTML:", a.html)
         if not a.pdf and not a.html: print(report_html(rep))

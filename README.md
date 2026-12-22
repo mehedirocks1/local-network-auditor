@@ -106,8 +106,26 @@ MIT License (Community edition).
 - **Missing infrastructure report**: firewall, router, switch, endpoint protection, NAS/backup, CCTV — detected vs **NOT detected** in dashboard report HTML/PDF.
 - Dashboard category charts in web UI.
 
-## v3.1.0 — App test auto-run + roadmap fix
+## v3.5.0 — App test auto-run + roadmap fix
 - App usage test now **auto-runs during every audit/report** (web, CLI, PDF/HTML/JSON) — no manual dashboard step needed (`--no-app-test` to skip).
 - WhatsApp checks `web.whatsapp.com`, `mmg.whatsapp.net`, `www.whatsapp.com`; reachable if any endpoint works.
 - Per endpoint: DNS → TCP 443 → **HTTPS HEAD fallback** if TCP is filtered.
 - Remediation roadmap (7/30/90 days) is always generated, including partial/empty audits, in HTML, PDF and JSON.
+
+
+## Phase 1 flow metadata (v3.5)
+
+Header-only packet/flow metadata on your own authorized network: IP, port,
+protocol, timing and byte counts. Payload, message and call content are never
+stored. WhatsApp is classified only as messaging pattern vs voice/video call
+pattern with time and volume (no contact, no content).
+
+- Web UI: tick owner consent, name the owner, Collect flow metadata.
+- CLI: `python local_network_auditor.py flow-collect --authorized --consent-owner "Your Name" --duration 60`
+- Analyze exported metadata: `python local_network_auditor.py flow-analyze examples/sample-flows.json`
+- Collection order: tshark header-fields (snaplen 128) if installed, else
+  scapy header-only if installed, else Windows/Linux `netstat`/`ss`
+  connection snapshots (presence/duration; byte counts need tshark).
+- Live per-device/per-app bandwidth estimate, top talkers, anomaly hints:
+  beaconing regularity, DNS tunneling indicators, exfiltration shape,
+  internal port-scan pattern.
