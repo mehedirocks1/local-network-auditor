@@ -87,3 +87,53 @@ class V2Tests(unittest.TestCase):
                        "tls_modern","snmpv3","dnssec_doh","endpoint_coverage",
                        "host_firewall","segmentation_test"]:
             self.assertIn(needed,ids)
+
+class V21MikroTikFallbackTests(unittest.TestCase):
+    def _audit(self, open_ports, rest=None, ssh=None):
+        return m.mikrotik_fallback_audit(
+            "192.168.13.1", "admin", "secret", open_ports=open_ports,
+            probe_fn=lambda ip, p: p in open_ports,
+            rest_fn=rest or (lambda ip,u,p: {"ok":False,"error":"MikroTik REST not reachable (enable www/www-ssl service or use SSH)"}),
+            ssh_fn=ssh or (lambda ip,u,p: {"ok":False,"error":"SSH check needs optional paramiko"}),
+            telnet_fn=lambda ip: "MikroTik Login:",
+            web_fn=lambda ip,s,p: {"reachable":True,"status":200,"title":"WebFig","server":"","login_page":True,"mikrotik_hint":True},
+            banner_fn=lambda ip,p: "SSH-2.0-ROSSSH")
+    def test_rest_unreachable_still_partial_audit(self):
+        r = self._audit([8291,8728,8729,22,23,80])
+        self.assertTrue(r["ok"]); self.assertTrue(r["partial"])
+        text = " ".join(r["findings"] + r["checked"] + r["needs_enabling"])
+        for needle in ["WinBox","api-ssl","plain api","Telnet","WebFig","www-ssl"]:
+            self.assertIn(needle, text)
+        self.assertTrue(any("Partial audit" in f for f in r["findings"]))
+        self.assertNotIn("secret", json.dumps(r))
+    def test_nothing_reachable_still_ok(self):
+        r = self._audit([])
+        self.assertTrue(r["ok"]); self.assertTrue(r["partial"])
+        self.assertTrue(r["needs_enabling"]); self.assertTrue(r["checked"])
+    def test_rest_success_not_partial(self):
+        r = self._audit([443,8291], rest=lambda ip,u,p: {"ok":True,"findings":["MikroTik RouterOS 7.x"]})
+        self.assertTrue(r["ok"]); self.assertFalse(r["partial"])
+        self.assertIn("RouterOS", " ".join(r["findings"]))
+    def test_public_ip_refused_but_not_fatal(self):
+        r = m.mikrotik_fallback_audit("8.8.8.8", open_ports=[8291])
+        self.assertTrue(r["ok"]); self.assertIn("Refused", " ".join(r["findings"]))
+    def test_report_includes_partial_login_check(self):
+        lc = self._audit([8291,23])
+        rep = m.build_report([], {}, extra={"login_checks":[lc]})
+        page = m.report_html(rep)
+        self.assertIn("partial audit", page); self.assertIn("Needs enabling", page)
+        self.assertIn(b"partial audit", m.report_pdf(rep))
+    def test_handler_mikrotik_loopback_never_fails(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_address[1]}/api/login-check",
+                data=json.dumps({"ip":"127.0.0.1","type":"MikroTik router/firewall",
+                                 "username":"admin","password":"x","open_ports":[]}).encode(),
+                headers={"Content-Type":"application/json"})
+            r = json.loads(urllib.request.urlopen(req, timeout=10).read())
+            self.assertTrue(r["ok"]); self.assertTrue(r["partial"])
+            self.assertTrue(r["needs_enabling"])
+        finally:
+            srv.shutdown()

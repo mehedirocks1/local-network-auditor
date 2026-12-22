@@ -1,4 +1,4 @@
-# Local Network Auditor v2.0 — by Infrizo IT Solutions
+# Local Network Auditor v2.1 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,7 +8,7 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
-## What v2.0 checks
+## What v2.1 checks
 
 - **Lateral movement / hop risk (0–100):** SMB/RDP/WinRM/SSH/MS-RPC
   exposure per host, PC-to-PC hop-pair upper bound, flat-network,
@@ -26,6 +26,14 @@ Authorized, defensive audit of **your own** network, aligned with
 - **Discovery + fingerprinting:** private /24 scan with live progress,
   MikroTik/Fortinet/Palo Alto/Ubiquiti/CCTV/printer detection,
   read-only MikroTik REST / SSH login check (credentials memory-only).
+- **MikroTik REST fallback (v2.1):** if REST/www-ssl is not reachable the
+  audit does **not** fail. It falls back to www/www-ssl port checks,
+  API 8728 / API-SSL 8729 and WinBox 8291 detection, SSH banner
+  (+ read-only SSH when possible), Telnet banner only (never a Telnet
+  login), and web login-page (WebFig) detection — then produces a
+  **partial audit report** stating clearly what was checked and what
+  needs enabling (e.g. www-ssl/SSH in IP > Services, admin IPs only)
+  for the deeper version/services/users/firewall detail.
 - **31 CISA-aligned controls:** firewall, VLAN, MFA, patching/KEV,
   3-2-1 backup, logging/SIEM, UPS, physical, IR plan and more.
 - **Branded HTML + PDF report** (Infrizo IT Solutions): executive
@@ -42,6 +50,10 @@ python local_network_auditor.py serve --authorized
 python local_network_auditor.py audit --authorized --cidr 192.168.13.0/24 \
   --answers examples/sample-answers.json --deep-protocols \
   --html report.html --pdf report.pdf --json report.json
+
+# MikroTik partial audit even without REST (password prompt, memory only)
+python local_network_auditor.py mikrotik-check --authorized \
+  --ip 192.168.13.1 --username admin
 
 # Demo report, no scanning
 python local_network_auditor.py demo --pdf demo.pdf --html demo.html
@@ -77,7 +89,7 @@ EDR, backup)? Infrizo IT Solutions offers managed audit + remediation.
 ## Tests
 
 ```bash
-python -m unittest -v   # 13 tests
+python -m unittest -v   # 19 tests
 ```
 
 ## Author

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v2.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v2.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -284,6 +284,221 @@ def ssh_check(ip, username, password):
         client.close()
     return {"ok":True,"findings":findings}
 
+
+# ---------------- v2.1: MikroTik REST fallback (never fail the audit) ----------------
+MIKROTIK_PROBE_PORTS = [443, 80, 8729, 8728, 8291, 22, 23, 8443, 8080]
+MIKROTIK_SERVICE_NAMES = {443:"www-ssl (HTTPS/REST)", 80:"www (HTTP/REST)",
+ 8729:"api-ssl", 8728:"api (plain)", 8291:"WinBox", 22:"SSH", 23:"Telnet",
+ 8443:"HTTPS-alt", 8080:"HTTP-alt"}
+
+def telnet_banner(ip, timeout=2):
+    """Banner only: connect, read greeting, send nothing, never log in."""
+    try:
+        with socket.create_connection((ip, 23), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            data = sock.recv(200)
+        text = "".join(c for c in data.decode(errors="ignore") if c.isprintable() or c in " \t").strip()
+        return text[:120]
+    except Exception:
+        return ""
+
+def web_login_page(ip, scheme="https", port=443, timeout=3):
+    """Detect a web login page (WebFig etc.) without sending credentials."""
+    try:
+        ctx = ssl._create_unverified_context()
+        req = urllib.request.Request(f"{scheme}://{ip}:{port}/",
+                                     headers={"User-Agent":"LocalNetworkAuditor"})
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+            status, headers, body = resp.status, resp.headers, resp.read(8192).decode(errors="ignore")
+        except urllib.error.HTTPError as e:
+            status, headers, body = e.code, e.headers, e.read(8192).decode(errors="ignore")
+        title_m = re.search(r"<title[^>]*>([^<]{1,80})", body, re.I)
+        title = title_m.group(1).strip() if title_m else ""
+        server = headers.get("Server","") if headers else ""
+        low = (title + " " + server + " " + body[:2000]).lower()
+        is_login = any(k in low for k in ("webfig","mikrotik","login","password","routeros"))
+        return {"reachable": True, "status": status, "title": title,
+                "server": server, "login_page": bool(is_login),
+                "mikrotik_hint": any(k in low for k in ("webfig","mikrotik","routeros"))}
+    except Exception:
+        return {"reachable": False, "status": None, "title": "", "server": "",
+                "login_page": False, "mikrotik_hint": False}
+
+def mikrotik_fallback_audit(ip, username="", password="", open_ports=None,
+                            probe_fn=None, rest_fn=None, ssh_fn=None,
+                            telnet_fn=None, web_fn=None, banner_fn=None):
+    """Partial MikroTik audit that NEVER fails the whole audit.
+
+    Order: port probe -> REST www-ssl -> REST www -> api-ssl/api detection
+    -> WinBox detection -> SSH banner (+ read-only SSH if possible)
+    -> Telnet banner only -> web login-page detection.
+    Credentials are used only for REST/SSH, never for Telnet/plain API,
+    and are never stored or logged. Always returns ok=True with
+    findings + checked + needs_enabling, even if nothing is reachable.
+    """
+    probe_fn = probe_fn or probe
+    rest_fn = rest_fn or mikrotik_rest_check
+    ssh_fn = ssh_fn or ssh_check
+    telnet_fn = telnet_fn or telnet_banner
+    web_fn = web_fn or web_login_page
+    banner_fn = banner_fn or banner
+    findings, checked, needs, tried = [], [], [], []
+    result = {"ok": True, "partial": True, "ip": ip, "findings": findings,
+              "checked": checked, "needs_enabling": needs,
+              "methods_tried": tried, "open_ports": [], "services": {}}
+    if not is_private(ip):
+        findings.append("Refused: only private/loopback IPs may be audited.")
+        checked.append("Target scope (private IP only)")
+        return result
+    # 1) Which management services exist at all?
+    try:
+        if open_ports is None:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=9) as ex:
+                hits = dict(zip(MIKROTIK_PROBE_PORTS,
+                                ex.map(lambda pt: probe_fn(ip, pt), MIKROTIK_PROBE_PORTS)))
+            open_ports = [pt for pt, ok in hits.items() if ok]
+        else:
+            open_ports = [int(pt) for pt in open_ports]
+    except Exception:
+        open_ports = []
+    result["open_ports"] = sorted(open_ports)
+    result["services"] = {str(pt): MIKROTIK_SERVICE_NAMES.get(pt, PORTS.get(pt, ""))
+                          for pt in sorted(open_ports)}
+    tried.append("management port probe (" +
+                 ", ".join(str(pt) for pt in MIKROTIK_PROBE_PORTS) + ")")
+    checked.append("Management services present: " +
+                   (", ".join(f"{MIKROTIK_SERVICE_NAMES.get(pt, pt)}:{pt}"
+                              for pt in sorted(open_ports) if pt in MIKROTIK_SERVICE_NAMES)
+                    or "none reachable"))
+    # 2) REST over www-ssl, then www (only if credentials supplied)
+    rest_ok = False
+    if username and password:
+        for label, port in (("REST via www-ssl (https:443)", 443),
+                            ("REST via www (http:80)", 80)):
+            tried.append(label)
+            if port not in open_ports:
+                needs.append(f"{label}: port {port} closed — enable the "
+                             f"{'www-ssl' if port == 443 else 'www'} service in "
+                             "WinBox > IP > Services (restrict to admin IP/VLAN) "
+                             "for a full REST audit, or use SSH below.")
+                continue
+            try:
+                rest = rest_fn(ip, username, password)
+            except Exception as e:
+                rest = {"ok": False, "error": type(e).__name__}
+            if rest.get("ok"):
+                rest_ok = True
+                findings.extend(rest.get("findings", []))
+                checked.append(label + ": read-only system/service/user/firewall data")
+                break
+            err = str(rest.get("error", "not reachable"))
+            findings.append(f"{label} did not complete: {err}")
+            if "rejected" in err.lower():
+                needs.append("REST login was rejected — check the username/password "
+                             "and that the account has read access; no other "
+                             "credential was tried.")
+                break
+    else:
+        tried.append("REST via www-ssl/www (skipped: no credentials supplied)")
+        needs.append("No credentials supplied, so REST/SSH login checks were "
+                     "skipped; port/banner/web checks below still ran.")
+    # 3) API / API-SSL / WinBox detection (no login attempt on plain API)
+    tried.append("MikroTik API 8728 / API-SSL 8729 / WinBox 8291 detection")
+    if 8729 in open_ports:
+        findings.append("api-ssl (8729) is open — encrypted API available; "
+                        "restrict it to admin hosts.")
+        checked.append("API-SSL presence (8729)")
+    if 8728 in open_ports:
+        findings.append("WARNING: plain api (8728) is open — credentials/data "
+                        "can be sniffed; prefer api-ssl and restrict source IPs. "
+                        "(No login was attempted over plain API.)")
+        checked.append("Plain API exposure (8728)")
+    if 8291 in open_ports:
+        findings.append("WinBox (8291) is reachable — device is manageable via "
+                        "WinBox; restrict WinBox to an admin VLAN/IP list.")
+        checked.append("WinBox reachability (8291)")
+    if not ({8728, 8729, 8291} & set(open_ports)):
+        needs.append("WinBox/API/API-SSL not reachable from here — if this is a "
+                     "MikroTik, check IP > Services and firewall input rules "
+                     "allow your admin PC, or audit from the admin VLAN.")
+    # 4) SSH banner, then read-only SSH if credentials supplied
+    tried.append("SSH banner" + (" + read-only SSH commands" if username and password else ""))
+    if 22 in open_ports:
+        try:
+            greet = banner_fn(ip, 22)
+        except Exception:
+            greet = ""
+        findings.append("SSH (22) open" + (f": {greet}" if greet else "") +
+                        " — restrict SSH to admin hosts, key auth preferred.")
+        checked.append("SSH presence/banner (22)")
+        if username and password and not rest_ok:
+            try:
+                ssh = ssh_fn(ip, username, password)
+            except Exception as e:
+                ssh = {"ok": False, "error": type(e).__name__}
+            if ssh.get("ok"):
+                findings.extend(ssh.get("findings", []))
+                checked.append("SSH read-only commands (allowlisted print/show)")
+                result["partial"] = False
+            else:
+                findings.append("SSH login check did not complete: " +
+                                str(ssh.get("error", "unknown")))
+                needs.append("For SSH deep check: enable the ssh service "
+                             "(IP > Services), allow your admin IP, and install "
+                             "paramiko on the audit PC (pip install paramiko) "
+                             "if the error mentions it.")
+    else:
+        needs.append("SSH (22) closed — enable ssh in IP > Services (admin IPs "
+                     "only) if you want the SSH read-only deep check.")
+    # 5) Telnet banner only — never log in over Telnet
+    tried.append("Telnet banner only (no login)")
+    if 23 in open_ports:
+        try:
+            greet = telnet_fn(ip)
+        except Exception:
+            greet = ""
+        findings.append("WARNING: Telnet (23) is open — clear-text management; "
+                        "disable it." + (f" Banner: {greet}" if greet else "") +
+                        " (Banner read only; no Telnet login attempted.)")
+        checked.append("Telnet exposure/banner (23)")
+    else:
+        checked.append("Telnet (23) closed — good")
+    # 6) Web login-page detection (www-ssl, www, alt ports)
+    tried.append("web login-page detection (no credentials sent)")
+    web_seen = False
+    for scheme, port in (("https",443),("http",80),("https",8443),("http",8080)):
+        if port not in open_ports:
+            continue
+        try:
+            page = web_fn(ip, scheme, port)
+        except Exception:
+            page = {"reachable": False}
+        if page.get("reachable"):
+            web_seen = True
+            label = page.get("title") or page.get("server") or f"HTTP {page.get('status')}"
+            findings.append(f"Web management reachable at {scheme}://{ip}:{port}/ "
+                            f"({label})" +
+                            (" — login page detected" if page.get("login_page") else "") +
+                            ("; MikroTik/WebFig hint" if page.get("mikrotik_hint") else "") +
+                            ". Prefer HTTPS (www-ssl), restrict to admin VLAN.")
+            checked.append(f"Web login page ({scheme}:{port})")
+            break
+    if not web_seen:
+        needs.append("No web management page reachable — enable www-ssl "
+                     "(IP > Services, admin IPs only) if you want WebFig/REST, "
+                     "or manage via WinBox/SSH from the admin VLAN.")
+    if rest_ok:
+        result["partial"] = False
+    if result["partial"]:
+        findings.append("Partial audit: the checks above ran without REST. "
+                        "Enable www-ssl (preferred) or SSH for version, "
+                        "services, users and firewall-rule detail — see "
+                        "'needs enabling'. The rest of the network audit "
+                        "(discovery, hop/worm/protocol, questionnaire) is "
+                        "unaffected.")
+    return result
+
 # ---------------- v2: lateral movement / worm / protocols / endpoint ----------------
 LATERAL_PORTS = {445:"SMB",3389:"RDP",5985:"WinRM-HTTP",5986:"WinRM-HTTPS",22:"SSH",135:"MS-RPC",139:"NetBIOS",5900:"VNC"}
 INSECURE_PORTS = {21:"FTP (clear-text)",23:"Telnet (clear-text)",69:"TFTP (clear-text)",80:"HTTP (clear-text)",161:"SNMP (check v1/v2c)",389:"LDAP (clear-text)",5985:"WinRM-HTTP",8728:"MikroTik API (plain)"}
@@ -496,6 +711,7 @@ def build_report(devices, answers, extra=None):
       "protocol_findings":protocol_findings(devices, answers,
           extra.get("tls_results"), extra.get("snmp_results")),
       "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
+      "login_checks":extra.get("login_checks",[]),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
@@ -522,6 +738,18 @@ def report_html(rep):
       f"<td>{html.escape(f['protocol'])}</td><td>{html.escape(f['severity'])}</td>"
       f"<td>{html.escape(f['fix'])}</td></tr>"
       for f in rep.get("protocol_findings", [])) or "<tr><td colspan=5>No protocol findings.</td></tr>"
+
+    login_block = ""
+    for lc in rep.get("login_checks", []):
+        f_items = "".join(f"<li>{html.escape(str(x))}</li>" for x in lc.get("findings", []))
+        c_items = "".join(f"<li>{html.escape(str(x))}</li>" for x in lc.get("checked", []))
+        n_items = "".join(f"<li>{html.escape(str(x))}</li>" for x in lc.get("needs_enabling", []))
+        login_block += (f"<h2>Device login check {html.escape(str(lc.get('ip','')))}"
+                        f"{' (partial audit)' if lc.get('partial') else ''}</h2>"
+                        f"<p><b>Findings</b></p><ul>{f_items or '<li>None</li>'}</ul>"
+                        f"<p><b>Checked</b></p><ul>{c_items or '<li>None</li>'}</ul>"
+                        f"<p><b>Needs enabling for a deeper check</b></p>"
+                        f"<ul>{n_items or '<li>Nothing</li>'}</ul>")
     ep = rep.get("endpoint_local", {})
     return f"""<!doctype html><html><head><meta charset=utf-8>
 <title>Infrizo Local Network Audit — {rep['score_percent']}% ({rep['grade']})</title>
@@ -548,6 +776,7 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <h2>Endpoint protection (audit machine)</h2>
 <p>Detected: {html.escape(', '.join(ep.get('detected',[])) or 'none')}<br>
 {html.escape('; '.join(ep.get('evidence',[])))}<br><i>{html.escape(ep.get('note',''))}</i></p>
+{login_block}
 <h2>Devices discovered ({len(rep['devices'])})</h2>
 <table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
 <h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul>
@@ -574,6 +803,12 @@ def report_pdf(rep):
     lines += ["Fix: " + worm.get("fix",""), "", "Protocol findings:"]
     lines += [f" - {f['ip']}:{f['port']} {f['protocol']} [{f['severity']}]"
               for f in rep.get("protocol_findings", [])] or [" - none"]
+    for lc in rep.get("login_checks", []):
+        lines += ["", f"Device login check {lc.get('ip','')}" +
+                  (" (partial audit)" if lc.get("partial") else "")]
+        lines += [" - " + str(x) for x in lc.get("findings", [])]
+        lines += [" Checked: " + "; ".join(map(str, lc.get("checked", [])))]
+        lines += [" Needs enabling: " + "; ".join(map(str, lc.get("needs_enabling", [])))]
     lines += ["", "Devices:"]
     lines += [f" - {d['ip']} {d['type']} ports {','.join(map(str,d['open_ports']))}"
               for d in rep["devices"]] or [" - none found"]
@@ -677,12 +912,16 @@ function show(){
 async function login(i){
  const d=devices[i];
  const r=await fetch('/api/login-check',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({ip:d.ip,type:d.type,
+  body:JSON.stringify({ip:d.ip,type:d.type,open_ports:d.open_ports,
    username:document.getElementById('u'+i).value,
    password:document.getElementById('p'+i).value})});
  document.getElementById('p'+i).value='';
  const s=await r.json();
- document.getElementById('lr'+i).innerHTML=s.ok?s.findings.join('<br>'):('<span class=risk>'+s.error+'</span>');
+ let h=(s.findings||[]).join('<br>');
+ if(s.partial)h+='<br><b>Partial audit</b> — REST not reachable, fallback checks above still ran.';
+ if(s.checked&&s.checked.length)h+='<br><b>Checked:</b><br>'+s.checked.join('<br>');
+ if(s.needs_enabling&&s.needs_enabling.length)h+='<br><b>Needs enabling:</b><br>'+s.needs_enabling.join('<br>');
+ document.getElementById('lr'+i).innerHTML=h||('<span class=risk>'+(s.error||'no result')+'</span>');
 }
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
@@ -738,10 +977,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(json.dumps({"ok":False,"error":"private IPs only"}), code=400)
                 user, pw = body.get("username",""), body.get("password","")
                 if "MikroTik" in body.get("type",""):
-                    result = mikrotik_rest_check(ip, user, pw)
-                    if not result["ok"]:
-                        alt = ssh_check(ip, user, pw)
-                        if alt["ok"]: result = alt
+                    # v2.1: REST failure must never fail the audit
+                    result = mikrotik_fallback_audit(
+                        ip, user, pw, open_ports=body.get("open_ports"))
                 else:
                     result = ssh_check(ip, user, pw)
                 pw = None; body = None  # drop credential references
@@ -772,6 +1010,9 @@ def main(argv=None):
             p.add_argument("--deep-protocols", action="store_true",
                 help="TLS version + SNMP v1/v2c checks on discovered devices")
             p.add_argument("--license-key", default="")
+    pm = sub.add_parser("mikrotik-check", help="partial MikroTik audit, REST optional")
+    pm.add_argument("--authorized", action="store_true")
+    pm.add_argument("--ip", required=True); pm.add_argument("--username", default="")
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
     if a.cmd == "demo":
@@ -779,6 +1020,15 @@ def main(argv=None):
         if a.pdf: open(a.pdf,"wb").write(report_pdf(rep)); print("PDF:", a.pdf)
         if a.html: open(a.html,"w").write(report_html(rep)); print("HTML:", a.html)
         if not a.pdf and not a.html: print(report_html(rep))
+        return 0
+    if a.cmd == "mikrotik-check":
+        if not a.authorized:
+            print("Refusing: pass --authorized only for networks you own / may assess.")
+            return 2
+        pw = ""
+        if a.username:
+            import getpass; pw = getpass.getpass("Device password (memory only): ")
+        print(json.dumps(mikrotik_fallback_audit(a.ip, a.username, pw), indent=2))
         return 0
     if not a.authorized:
         print("Refusing: pass --authorized only for networks you own / may assess.")
