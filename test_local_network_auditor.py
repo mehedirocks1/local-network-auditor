@@ -252,3 +252,59 @@ class V35FlowTests(unittest.TestCase):
         rep=m.build_report([],{},extra={"skip_app_test":True,"flows":m.demo_flows()})
         page=m.report_html(rep); self.assertIn("Flow metadata",page); self.assertIn("WhatsApp voice/video call pattern",page)
         self.assertIn(b"Flow metadata",m.report_pdf(rep))
+
+class V4DeepAccessTests(unittest.TestCase):
+    def test_mikrotik_deep_conntrack_whatsapp_per_device(self):
+        def fetch(url,user,pw,method="GET",data=None):
+            if url.endswith("/rest/system/resource"): return {"version":"7.16","board-name":"hAP","cpu-load":"5","uptime":"1d"}
+            if url.endswith("/rest/interface"): return [{"name":"ether1","running":"true"}]
+            if url.endswith("/rest/ip/dhcp-server/lease"): return [{"address":"192.168.13.45","host-name":"phone"}]
+            if url.endswith("/rest/ip/firewall/connection"): return [
+              {"src-address":"192.168.13.45:50000","dst-address":"157.240.1.60:3478","protocol":"udp","orig-bytes":"2000000","repl-bytes":"2000000","orig-packets":"5000","repl-packets":"5000"},
+              {"src-address":"192.168.13.50:51000","dst-address":"142.250.1.1:443","protocol":"tcp","orig-bytes":"100000","repl-bytes":"9000000"}]
+            if url.endswith("/rest/ip/dns/cache"): return [{"name":"mmg.whatsapp.net","address":"157.240.1.60"}]
+            if url.endswith("/rest/tool/torch"): return [{"src-address":"192.168.13.45","dst-address":"157.240.1.60","protocol":"udp","tx":"1000","rx":"1000"}]
+            return []
+        sec,flows,_=m.mikrotik_deep_audit("192.168.13.1","admin","secret",fetch=fetch)
+        self.assertTrue(any("DHCP leases" in x for x in sec["findings"]))
+        self.assertTrue(any("Torch" in x for x in sec["findings"]))
+        a=m.analyze_flows(flows)
+        self.assertIn("192.168.13.45",[d["name"] for d in a["per_device"]])
+        self.assertIn("192.168.13.50",[d["name"] for d in a["per_device"]])
+        self.assertTrue(a["whatsapp_sessions"])
+    def test_deep_requires_consent_and_strips_creds(self):
+        self.assertFalse(m.deep_access_audit({"targets":[]})["ok"])
+        prof={"consent_owner":"Mehedi","targets":[{"kind":"endpoint","ip":"192.168.13.45","username":"u","password":"topsecret","open_ports":[445,3389,5986]}]}
+        r=m.deep_access_audit(prof)
+        self.assertTrue(r["ok"]); self.assertNotIn("topsecret",json.dumps(r))
+        self.assertEqual(prof["targets"][0]["password"],"")
+    def test_netflow_v5_parse(self):
+        import struct,socket
+        hdr=struct.pack("!HHIIIIBBH",5,1,0,0,0,0,0,0,0)
+        rec=bytearray(48); rec[0:4]=socket.inet_aton("192.168.13.45"); rec[4:8]=socket.inet_aton("8.8.8.8")
+        struct.pack_into("!II",rec,16,10,5000); struct.pack_into("!HH",rec,32,51000,53); rec[38]=17; rec=bytes(rec)
+        flows,_=m.parse_netflow_packet(hdr+rec)
+        self.assertEqual(len(flows),1); self.assertEqual(flows[0]["dst_port"],53); self.assertEqual(flows[0]["bytes"],5000)
+    def test_netflow_v9_template_parse(self):
+        import struct,socket
+        fields=[(8,4),(12,4),(7,2),(11,2),(4,1),(1,4),(2,4)]
+        tmpl=struct.pack("!HH",256,len(fields))+b"".join(struct.pack("!HH",a,b) for a,b in fields)
+        tset=struct.pack("!HH",0,len(tmpl)+4)+tmpl
+        rec=socket.inet_aton("192.168.13.45")+socket.inet_aton("157.240.1.60")+struct.pack("!HHBI I",50000,3478,17,4000000,8000).replace(b" ",b"")
+        dset=struct.pack("!HH",256,len(rec)+4)+rec
+        hdr=struct.pack("!HHIIII",9,2,0,0,0,1)
+        flows,_=m.parse_netflow_packet(hdr+tset+dset)
+        self.assertEqual(len(flows),1); self.assertEqual(flows[0]["proto"],"UDP"); self.assertEqual(flows[0]["bytes"],4000000)
+    def test_vendor_apis_mocked(self):
+        sec,_=m.fortigate_deep_audit("192.168.13.1","a","b",fetch=lambda u,x,y,t="": {"results":[1,2]})
+        self.assertTrue(sec["checked"])
+        sec,_=m.pfsense_deep_audit("192.168.13.1","a","b",fetch=lambda u,x,y,t="": {"data":[]})
+        self.assertTrue(sec["checked"])
+        sec,flows=m.ubiquiti_deep_audit("192.168.13.2","a","b",fetch=lambda u,x,y: {"data":[{"ip":"192.168.13.45","tx_bytes":1000,"rx_bytes":2000}]})
+        self.assertTrue(flows)
+    def test_first_screen_and_report_deep(self):
+        self.assertIn("STEP 0",m.PAGE); self.assertIn("Full network access",m.PAGE)
+        deep=m.deep_access_audit({"consent_owner":"Mehedi","targets":[{"kind":"endpoint","ip":"192.168.13.45","open_ports":[5986]}]})
+        rep=m.build_report([],{},extra={"skip_app_test":True,"deep_access":deep})
+        self.assertIn("Full-access deep audit",m.report_html(rep))
+        self.assertIn(b"Full-access deep audit",m.report_pdf(rep))

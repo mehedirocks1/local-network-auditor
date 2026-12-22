@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v3.5.0 — authorized defensive LAN audit.
+"""Local Network Auditor v4.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -11,13 +11,13 @@ backup policy...). CISA-aligned scoring. Python standard library only.
 Safety: private/loopback targets only, --authorized required, no
 exploitation, no credential guessing, no config changes.
 """
-import argparse, base64, concurrent.futures, csv, html, ipaddress, json, math, os, shutil, statistics
+import argparse, base64, struct, concurrent.futures, csv, html, ipaddress, json, math, os, shutil, statistics
 import re, socket, ssl, subprocess, sys, threading, time, urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "3.5.0"
+VERSION = "4.0.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -954,7 +954,7 @@ def build_report(devices, answers, extra=None):
       "worm_propagation":worm_propagation_risk(devices, answers),
       "protocol_findings":proto,
       "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
-      "login_checks":extra.get("login_checks",[]),
+      "login_checks":extra.get("login_checks",[]),"deep_access":extra.get("deep_access"),
       "missing_infrastructure":missing_infrastructure(devices,answers,extra.get("endpoint_local")),
       "app_usage":app_usage,"flow_analysis":extra.get("flow_analysis") or analyze_flows(extra.get("flows") or []),
       "remediation_roadmap":remediation_roadmap(missing,devices,app_usage,proto),"live_view":extra.get("live_view"),
@@ -996,6 +996,18 @@ def report_html(rep):
                         f"<p><b>Checked</b></p><ul>{c_items or '<li>None</li>'}</ul>"
                         f"<p><b>Needs enabling for a deeper check</b></p>"
                         f"<ul>{n_items or '<li>Nothing</li>'}</ul>")
+    da=rep.get("deep_access") or {}
+    deep_block=""
+    if da:
+        deep_block="<h2>Full-access deep audit (authorized, read-only)</h2>"
+        deep_block+=f"<p>Consent owner: {html.escape(str(da.get('consent_owner','')))} · Sources: {html.escape(', '.join(da.get('sources',[])))} · Credentials: memory only, never stored/logged.</p>"
+        for sec in da.get("sections",[]):
+            deep_block+=f"<h3>{html.escape(str(sec.get('title','')))}</h3><ul>"+"".join(f"<li>{html.escape(str(x))}</li>" for x in sec.get("findings",[]))+"</ul>"
+            if sec.get("needs_enabling"): deep_block+="<p><b>Needs enabling:</b></p><ul>"+"".join(f"<li>{html.escape(str(x))}</li>" for x in sec["needs_enabling"])+"</ul>"
+        fa2=da.get("flow_analysis") or {}
+        if fa2:
+            deep_block+="<h3>All-device traffic (gateway/NetFlow metadata)</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th><th>Flows</th></tr>"+"".join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in fa2.get("per_device",[]))+"</table>"
+            deep_block+="<ul>"+"".join(f"<li>{html.escape(x['summary'])}</li>" for x in fa2.get("whatsapp_sessions",[]))+"</ul>"
     ep = rep.get("endpoint_local", {})
     return f"""<!doctype html><html><head><meta charset=utf-8>
 <title>Infrizo Local Network Audit — {rep['score_percent']}% ({rep['grade']})</title>
@@ -1022,6 +1034,7 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <h2>Endpoint protection (audit machine)</h2>
 <p>Detected: {html.escape(', '.join(ep.get('detected',[])) or 'none')}<br>
 {html.escape('; '.join(ep.get('evidence',[])))}<br><i>{html.escape(ep.get('note',''))}</i></p>
+{deep_block}
 {login_block}
 <h2>Devices discovered ({len(rep['devices'])})</h2>
 <table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
@@ -1066,6 +1079,15 @@ def report_pdf(rep):
         lines += [" - " + str(x) for x in lc.get("findings", [])]
         lines += [" Checked: " + "; ".join(map(str, lc.get("checked", [])))]
         lines += [" Needs enabling: " + "; ".join(map(str, lc.get("needs_enabling", [])))]
+    da=rep.get("deep_access") or {}
+    if da:
+        lines += ["", "Full-access deep audit (authorized, read-only):", " Sources: "+", ".join(da.get("sources",[]))]
+        for sec in da.get("sections",[]):
+            lines += [" "+str(sec.get("title",""))]+[" - "+str(x) for x in sec.get("findings",[])]
+            lines += [" Needs enabling: "+"; ".join(map(str,sec.get("needs_enabling",[])))] if sec.get("needs_enabling") else []
+        fa2=da.get("flow_analysis") or {}
+        lines += [f" - all-device {d['name']} {d['mb']} MB avg {d['avg_kbps']} kbps" for d in fa2.get("per_device",[])]
+        lines += [" - "+x["summary"] for x in fa2.get("whatsapp_sessions",[])]
     lines += ["", "Devices:"]
     lines += [f" - {d['ip']} {d['type']} ports {','.join(map(str,d['open_ports']))}"
               for d in rep["devices"]] or [" - none found"]
@@ -1360,6 +1382,339 @@ def demo_flows():
         flows.append({"src":"192.168.13.99","dst":"203.0.113.9","dst_port":8443,"proto":"TCP","host":"unknown.example","bytes":1200,"bytes_out":600,"bytes_in":600,"packets":4,"start":now+i*60,"end":now+i*60+1})
     return flows
 
+
+# ---------------- v4.0: full-access deep audit (authorized, read-only) ----------------
+# First screen asks for full network access. Every credential is used once
+# in memory for allowlisted READ-ONLY calls, never stored/logged, never
+# written to report/JSON. Metadata only: no payload/message/call content.
+MIKROTIK_DEEP_REST = ["/rest/system/resource","/rest/system/identity",
+ "/rest/interface","/rest/ip/address","/rest/ip/dhcp-server/lease",
+ "/rest/ip/arp","/rest/ip/firewall/filter","/rest/ip/firewall/nat",
+ "/rest/ip/firewall/connection","/rest/queue/simple","/rest/ip/route",
+ "/rest/ip/dns","/rest/ip/dns/cache","/rest/ip/service","/rest/user",
+ "/rest/system/package/update","/rest/tool/netwatch"]
+def _basic(user,pw): return base64.b64encode(f"{user}:{pw}".encode()).decode()
+def _http_json(url,user="",pw="",token="",method="GET",data=None,timeout=6,opener=None,headers=None):
+    h={"User-Agent":"LocalNetworkAuditor/4.0","Accept":"application/json"}
+    if token: h["Authorization"]="Bearer "+token
+    elif user: h["Authorization"]="Basic "+_basic(user,pw)
+    if headers: h.update(headers)
+    body=json.dumps(data).encode() if data is not None else None
+    if body: h["Content-Type"]="application/json"
+    req=urllib.request.Request(url,data=body,headers=h,method=method)
+    ctx=ssl._create_unverified_context()
+    open_fn=opener or (lambda r: urllib.request.urlopen(r,timeout=timeout,context=ctx))
+    with open_fn(req) as r:
+        raw=r.read(4_000_000).decode(errors="ignore")
+        return json.loads(raw) if raw.strip() else {}
+def _rows(x):
+    if isinstance(x,list): return x
+    if isinstance(x,dict):
+        for k in ("data","results","items","leases","connections"):
+            if isinstance(x.get(k),list): return x[k]
+        return [x]
+    return []
+def _num(v):
+    try: return int(float(str(v).replace(",","")))
+    except Exception: return 0
+def mikrotik_conntrack_flows(conns,dns_cache=None,leases=None,now=None):
+    """Connection-tracking rows -> per-device flows. Bytes from orig/repl
+    counters when RouterOS provides them; host from DNS cache if present."""
+    now=now or time.time(); dns_map={}
+    for r in _rows(dns_cache or []):
+        name=r.get("name") or r.get("host") or ""
+        for ip in str(r.get("address") or r.get("data") or "").split(","):
+            if name and ip.strip(): dns_map[ip.strip()]=name
+    flows=[]
+    for c in _rows(conns):
+        src=str(c.get("src-address") or c.get("src") or "").split(":")[0]
+        dst=str(c.get("dst-address") or c.get("dst") or "").split(":")[0]
+        def port_of(v):
+            v=str(v or ""); return int(v.rsplit(":",1)[1]) if ":" in v and v.rsplit(":",1)[1].isdigit() else 0
+        sport=_num(c.get("src-port")) or port_of(c.get("src-address"))
+        dport=_num(c.get("dst-port")) or port_of(c.get("dst-address"))
+        proto=str(c.get("protocol") or "tcp").upper()
+        bout=_num(c.get("orig-bytes") or c.get("bytes-out") or c.get("tx-bytes"))
+        bin_=_num(c.get("repl-bytes") or c.get("bytes-in") or c.get("rx-bytes"))
+        total=_num(c.get("bytes")) or bout+bin_
+        # WhatsApp media often UDP 3478/STUN to Meta; host evidence wins.
+        host=dns_map.get(dst,"")
+        app=classify_app(host,dst,dport,proto)
+        if app=="Other/unknown" and proto=="UDP" and dport in (3478,5349):
+            app="Voice/video (STUN/TURN)"
+        flows.append({"src":src,"dst":dst,"src_port":sport,"dst_port":dport,
+          "proto":proto,"host":host,"app":app,"bytes":total,"bytes_out":bout,
+          "bytes_in":bin_,"packets":_num(c.get("orig-packets"))+_num(c.get("repl-packets")),
+          "start":now-60,"end":now})
+    return flows
+def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True):
+    """Full read-only MikroTik audit: REST deep + conntrack/DHCP/ARP/
+    firewall/queue + Torch attempt. Never fails; partial with guidance."""
+    sec={"title":f"MikroTik full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
+    flows=[]; data={}
+    if not is_private(ip):
+        sec["findings"].append("Refused: private/loopback IPs only."); return sec,flows,data
+    if not username or not password:
+        sec["needs_enabling"].append("Give MikroTik read-only admin credentials on first screen for Torch/conntrack/DHCP/firewall deep audit.")
+        return sec,flows,data
+    base=None
+    for scheme,port in (("https",443),("http",80)):
+        try:
+            probe_data=(fetch(f"{scheme}://{ip}:{port}/rest/system/resource",username,password)
+                        if fetch else _http_json(f"{scheme}://{ip}:{port}/rest/system/resource",username,password))
+            data["/rest/system/resource"]=probe_data; base=f"{scheme}://{ip}:{port}"; break
+        except Exception as e:
+            sec["findings"].append(f"REST {scheme}:{port} not completed ({type(e).__name__})")
+    if not base:
+        sec["needs_enabling"] += ["Enable www-ssl in WinBox > IP > Services (admin IP only), or SSH, then re-run deep audit.",
+          "Alternative: enable Traffic Flow (IP > Traffic Flow) to this PC NetFlow port for all-device traffic without REST."]
+        return sec,flows,data
+    sec["checked"].append("MikroTik REST authenticated (read-only allowlist)")
+    for path in MIKROTIK_DEEP_REST[1:]:
+        try:
+            data[path]=fetch(base+path,username,password) if fetch else _http_json(base+path,username,password)
+        except Exception:
+            sec["needs_enabling"].append(f"{path} not readable with this account (read policy needed)")
+    res=data.get("/rest/system/resource",{})
+    if isinstance(res,dict) and res:
+        sec["findings"].append(f"RouterOS {res.get('version','?')} board {res.get('board-name','?')} CPU {res.get('cpu-load','?')}% uptime {res.get('uptime','?')} free-memory {res.get('free-memory','?')}")
+    leases=_rows(data.get("/rest/ip/dhcp-server/lease",[]))
+    arp=_rows(data.get("/rest/ip/arp",[])); ifaces=_rows(data.get("/rest/interface",[]))
+    filt=_rows(data.get("/rest/ip/firewall/filter",[])); nat=_rows(data.get("/rest/ip/firewall/nat",[]))
+    queues=_rows(data.get("/rest/queue/simple",[])); conns=_rows(data.get("/rest/ip/firewall/connection",[]))
+    users=_rows(data.get("/rest/user",[])); services=_rows(data.get("/rest/ip/service",[]))
+    sec["findings"] += [f"Interfaces: {len(ifaces)} ({sum(1 for i in ifaces if str(i.get('running')).lower()=='true')} running)",
+      f"DHCP leases/devices known: {len(leases)}; ARP entries: {len(arp)}",
+      f"Firewall filter rules: {len(filt)}"+(" — WARNING none" if not filt else "")+f"; NAT rules: {len(nat)}",
+      f"Queues: {len(queues)}; users: {len(users)}; live connections: {len(conns)}"]
+    for q in queues[:10]:
+        sec["findings"].append(f"Queue {q.get('name','?')} target {q.get('target','?')} bytes {q.get('bytes','?')} rate {q.get('rate','?')}")
+    bad=[s.get("name") for s in services if str(s.get("disabled")).lower()=="false" and s.get("name") in ("telnet","ftp","api","www")]
+    sec["findings"].append("Risky services enabled: "+(", ".join(bad) if bad else "none of telnet/ftp/api/www"))
+    flows=mikrotik_conntrack_flows(conns,data.get("/rest/ip/dns/cache",[]),leases)
+    if flows:
+        sec["checked"].append(f"Connection tracking converted to {len(flows)} all-device flows (metadata only)")
+    # Torch: read-only traffic snapshot attempt (interface required by RouterOS)
+    if torch and ifaces:
+        iface=next((i.get("name") for i in ifaces if i.get("name") and str(i.get("running")).lower()=="true"),"")
+        if iface:
+            try:
+                payload={"interface":iface,"duration":"3s"}
+                t=fetch(base+"/rest/tool/torch",username,password,method="POST",data=payload) if fetch else _http_json(base+"/rest/tool/torch",username,password,method="POST",data=payload,timeout=10)
+                rows=_rows(t)
+                sec["findings"].append(f"Torch snapshot on {iface}: {len(rows)} traffic rows (metadata only)")
+                sec["checked"].append("MikroTik Torch traffic snapshot")
+                for r in rows[:50]:
+                    src=str(r.get("src-address") or "").split(":")[0]; dst=str(r.get("dst-address") or "").split(":")[0]
+                    if src and dst:
+                        flows.append({"src":src,"dst":dst,"dst_port":0,"proto":str(r.get("protocol") or "TCP").upper(),
+                          "bytes":_num(r.get("tx"))+_num(r.get("rx")),"bytes_out":_num(r.get("tx")),"bytes_in":_num(r.get("rx")),
+                          "packets":0,"start":time.time()-3,"end":time.time(),"host":""})
+            except Exception:
+                sec["needs_enabling"].append("Torch via REST not available on this RouterOS/account; conntrack + NetFlow collector still give all-device traffic. Enable Traffic Flow for continuous flows.")
+    return sec,flows,{"leases":leases,"arp":arp}
+# ---- NetFlow v5 / v9 / IPFIX collector (metadata only) ----
+def parse_netflow_packet(data,templates=None,now=None):
+    now=now or time.time(); templates=templates if templates is not None else {}
+    flows=[]
+    if len(data)>=24 and struct.unpack("!H",data[:2])[0]==5:
+        count=struct.unpack("!H",data[2:4])[0]; off=24
+        for _ in range(count):
+            if off+48>len(data): break
+            src=socket.inet_ntoa(data[off:off+4]); dst=socket.inet_ntoa(data[off+4:off+8])
+            pkts,byts=struct.unpack("!II",data[off+16:off+24])
+            sport,dport=struct.unpack("!HH",data[off+32:off+36]); proto=data[off+38]
+            flows.append({"src":src,"dst":dst,"src_port":sport,"dst_port":dport,
+              "proto":{6:"TCP",17:"UDP",1:"ICMP"}.get(proto,str(proto)),"bytes":byts,
+              "bytes_out":byts if is_private(src) else 0,"bytes_in":0 if is_private(src) else byts,
+              "packets":pkts,"start":now,"end":now,"host":""})
+            off+=48
+        return flows,templates
+    if len(data)>=16 and struct.unpack("!H",data[:2])[0] in (9,10):
+        ver=struct.unpack("!H",data[:2])[0]; off=20 if ver==9 else 16
+        while off+4<=len(data):
+            set_id,length=struct.unpack("!HH",data[off:off+4])
+            if length<4 or off+length>len(data): break
+            body=data[off+4:off+length]
+            if set_id in (0,2):  # template set
+                p=0
+                while p+4<=len(body):
+                    tid,nf=struct.unpack("!HH",body[p:p+4]); p+=4; fields=[]
+                    for _ in range(nf):
+                        if p+4>len(body): break
+                        fields.append(struct.unpack("!HH",body[p:p+4])); p+=4
+                    templates[tid]=fields
+                    if ver==10 and set_id==2: p+=4  # options scope skip approx
+            elif set_id>=256 and set_id in templates:
+                fields=templates[set_id]; rec_len=sum(l for _,l in fields); p=0
+                while rec_len and p+rec_len<=len(body):
+                    rec={}; q=p
+                    for fid,flen in fields:
+                        rec[fid]=int.from_bytes(body[q:q+flen],"big") if flen<=8 else body[q:q+flen]
+                        q+=flen
+                    def ipof(fid):
+                        v=rec.get(fid,0); return socket.inet_ntoa(v.to_bytes(4,"big")) if isinstance(v,int) and v else ""
+                    src,dst=ipof(8),ipof(12)
+                    byts=int(rec.get(1,0) or 0); pkts=int(rec.get(2,0) or 0)
+                    if src or dst:
+                        flows.append({"src":src,"dst":dst,"src_port":int(rec.get(7,0) or 0),
+                          "dst_port":int(rec.get(11,0) or 0),
+                          "proto":{6:"TCP",17:"UDP",1:"ICMP"}.get(int(rec.get(4,0) or 0),"IP"),
+                          "bytes":byts,"bytes_out":byts if is_private(src) else 0,
+                          "bytes_in":0 if is_private(src) else byts,"packets":pkts,
+                          "start":now,"end":now,"host":""})
+                    p+=rec_len
+            off+=length
+    return flows,templates
+def collect_netflow(duration=15,port=2055,bind="0.0.0.0",sock=None):
+    """Listen for MikroTik Traffic Flow / NetFlow / IPFIX metadata.
+    Point router Traffic Flow target to this PC IP:port. No payload."""
+    duration=max(1,min(int(duration or 15),300)); flows=[]; templates={}; packets=0
+    own=sock is None
+    if own:
+        sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind((bind,int(port))); sock.settimeout(1)
+    end=time.time()+duration
+    try:
+        while time.time()<end:
+            try:
+                data,addr=sock.recvfrom(65535); packets+=1
+                f,templates=parse_netflow_packet(data,templates)
+                flows.extend(f)
+            except socket.timeout: continue
+            except Exception: break
+    finally:
+        if own: sock.close()
+    return {"ok":True,"method":f"NetFlow/IPFIX collector udp/{port} (metadata only)",
+      "packets":packets,"flows":flows,"analysis":analyze_flows(flows),
+      "setup":"MikroTik: IP > Traffic Flow > Targets add this PC IP port "+str(port)+" version 9/IPFIX; FortiGate/pfSense flow export same target."}
+# ---- Vendor read-only APIs ----
+def fortigate_deep_audit(ip,username="",password="",token="",fetch=None):
+    sec={"title":f"FortiGate full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
+    if not is_private(ip): sec["findings"].append("Refused: private IPs only."); return sec,[]
+    paths=["/api/v2/monitor/system/status","/api/v2/monitor/system/interface",
+      "/api/v2/cmdb/firewall/policy","/api/v2/monitor/router/ipv4",
+      "/api/v2/monitor/firewall/session","/api/v2/monitor/system/dhcp"]
+    got=0
+    for path in paths:
+        try:
+            d=fetch(f"https://{ip}{path}",username,password,token) if fetch else _http_json(f"https://{ip}{path}",username,password,token=token)
+            rows=_rows(d.get("results") if isinstance(d,dict) else d)
+            sec["findings"].append(f"{path}: {len(rows) if rows else 'ok'} record(s)")
+            got+=1
+        except Exception as e:
+            sec["needs_enabling"].append(f"{path} not readable ({type(e).__name__}); use read-only API admin/token with monitor permissions")
+    if got: sec["checked"].append("FortiGate REST monitor/CMDB read-only")
+    return sec,[]
+def pfsense_deep_audit(ip,username="",password="",token="",fetch=None):
+    sec={"title":f"pfSense full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
+    if not is_private(ip): sec["findings"].append("Refused: private IPs only."); return sec,[]
+    paths=["/api/v1/status/system","/api/v1/firewall/rules","/api/v1/status/interface",
+      "/api/v1/status/dhcp_server/leases","/api/v1/status/arp_table"]
+    got=0
+    for path in paths:
+        try:
+            d=fetch(f"https://{ip}{path}",username,password,token) if fetch else _http_json(f"https://{ip}{path}",username,password,token=token)
+            sec["findings"].append(f"{path}: readable"); got+=1
+        except Exception as e:
+            sec["needs_enabling"].append(f"{path} not readable ({type(e).__name__}); install/enable pfSense REST API package + read-only user, or use SSH")
+    if got: sec["checked"].append("pfSense REST read-only")
+    return sec,[]
+def ubiquiti_deep_audit(ip,username="",password="",fetch=None,opener=None):
+    sec={"title":f"Ubiquiti UniFi full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}; flows=[]
+    if not is_private(ip): sec["findings"].append("Refused: private IPs only."); return sec,flows
+    try:
+        if fetch:
+            devices=fetch(f"https://{ip}:8443/api/s/default/stat/device",username,password)
+            clients=fetch(f"https://{ip}:8443/api/s/default/stat/sta",username,password)
+        else:
+            import http.cookiejar
+            jar=http.cookiejar.CookieJar()
+            op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar),
+                urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+            _http_json(f"https://{ip}:8443/api/login",method="POST",
+                data={"username":username,"password":password},opener=lambda r: op.open(r,timeout=8))
+            devices=_http_json(f"https://{ip}:8443/api/s/default/stat/device",opener=lambda r: op.open(r,timeout=8))
+            clients=_http_json(f"https://{ip}:8443/api/s/default/stat/sta",opener=lambda r: op.open(r,timeout=8))
+        devs=_rows(devices.get("data") if isinstance(devices,dict) else devices)
+        clis=_rows(clients.get("data") if isinstance(clients,dict) else clients)
+        sec["findings"] += [f"UniFi devices: {len(devs)}",f"UniFi clients: {len(clis)}"]
+        sec["checked"].append("UniFi controller read-only device/client stats")
+        now=time.time()
+        for c in clis:
+            cip=c.get("ip") or c.get("fixed_ip") or ""
+            if cip:
+                flows.append({"src":cip,"dst":"","dst_port":443,"proto":"TCP","host":"",
+                  "bytes":_num(c.get("tx_bytes"))+_num(c.get("rx_bytes")),
+                  "bytes_out":_num(c.get("tx_bytes")),"bytes_in":_num(c.get("rx_bytes")),
+                  "packets":0,"start":now-3600,"end":now})
+    except Exception as e:
+        sec["needs_enabling"].append(f"UniFi controller login/API not completed ({type(e).__name__}); use read-only UniFi admin, controller 8443 reachable")
+    return sec,flows
+def endpoint_agentless_audit(ip,username="",password="",open_ports=None,ssh_fn=None):
+    sec={"title":f"Endpoint agentless audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
+    if not is_private(ip): sec["findings"].append("Refused: private IPs only."); return sec
+    ports=sorted(open_ports or [])
+    sec["findings"].append(f"Management surface ports: {', '.join(map(str,ports)) or 'not scanned'}")
+    if 5986 in ports or 5985 in ports:
+        sec["findings"].append("WinRM present ("+("HTTPS 5986 preferred" if 5986 in ports else "HTTP 5985 — move to HTTPS")+") — agentless Windows checks possible with read-only domain/local account")
+        sec["checked"].append("WinRM presence")
+    if 445 in ports: sec["findings"].append("SMB 445 present — verify SMBv1 off, signing required, host firewall blocks workstation-to-workstation")
+    if 3389 in ports: sec["findings"].append("RDP 3389 present — NLA + MFA/VPN only, never internet-exposed")
+    if 22 in ports:
+        sec["checked"].append("SSH presence")
+        if username and password:
+            r=(ssh_fn or ssh_check)(ip,username,password)
+            if r.get("ok"): sec["findings"].extend(r.get("findings",[])); sec["checked"].append("SSH read-only allowlisted commands")
+            else: sec["needs_enabling"].append("SSH deep check: "+str(r.get("error","failed")))
+        else: sec["needs_enabling"].append("Give endpoint SSH/WinRM read-only credentials for OS/EDR/patch deep check")
+    if not ports:
+        sec["needs_enabling"].append("Scan subnet first or give endpoint IP; enable WinRM-HTTPS (Windows) or SSH (Linux) read-only account for agentless audit")
+    return sec
+def deep_access_audit(profile,fetch=None):
+    """profile: consent_owner + targets list. Credentials memory-only,
+    stripped from output. Returns sections + all-device flow analysis."""
+    profile=profile or {}; owner=str(profile.get("consent_owner") or "").strip()
+    if not owner:
+        return {"ok":False,"error":"consent required: network owner name + authorization checkbox",
+                "sections":[],"sources":[],"flow_analysis":analyze_flows([])}
+    sections=[]; flows=[]; sources=[]
+    for t in profile.get("targets",[]) or []:
+        kind=str(t.get("kind") or "mikrotik").lower(); ip=str(t.get("ip") or "")
+        user=str(t.get("username") or ""); pw=str(t.get("password") or ""); token=str(t.get("token") or "")
+        try:
+            if kind=="mikrotik":
+                sec,f,_=mikrotik_deep_audit(ip,user,pw,fetch=fetch); flows+=f; sources.append("MikroTik REST/Torch/conntrack")
+            elif kind=="fortigate":
+                sec,f=fortigate_deep_audit(ip,user,pw,token,fetch=fetch); flows+=f; sources.append("FortiGate REST")
+            elif kind=="pfsense":
+                sec,f=pfsense_deep_audit(ip,user,pw,token,fetch=fetch); flows+=f; sources.append("pfSense REST")
+            elif kind=="ubiquiti":
+                sec,f=ubiquiti_deep_audit(ip,user,pw,fetch=fetch); flows+=f; sources.append("UniFi controller")
+            elif kind in ("endpoint","switch","router","firewall","nas","cctv"):
+                if kind=="endpoint": sec=endpoint_agentless_audit(ip,user,pw,t.get("open_ports"))
+                else:
+                    r=generic_login_check(ip,kind,user,pw,open_ports=t.get("open_ports"))
+                    sec={"title":f"{kind} full-access audit {ip}","findings":r.get("findings",[]),
+                         "needs_enabling":r.get("needs_enabling",[]),"checked":r.get("checked",[])}
+                sources.append(kind+" agentless/read-only")
+            else:
+                sec={"title":f"{kind} {ip}","findings":["Unknown target kind"],"needs_enabling":[],"checked":[]}
+            sections.append(sec)
+        finally:
+            t["password"]=""; t["token"]=""  # drop credential references
+    nf=profile.get("netflow") or {}
+    if nf.get("enabled"):
+        res=collect_netflow(nf.get("duration",15),nf.get("port",2055))
+        flows+=res["flows"]; sources.append(res["method"])
+        sections.append({"title":"NetFlow/IPFIX collector","findings":[res["setup"],f"Packets {res['packets']}, flows {len(res['flows'])}"],
+                         "needs_enabling":[] if res["flows"] else ["No flow packets received — point router Traffic Flow/NetFlow export to this PC IP:"+str(nf.get("port",2055))],
+                         "checked":["UDP NetFlow v5/v9/IPFIX listener"]})
+    return {"ok":True,"consent_owner":owner,"sources":sorted(set(sources)),
+      "sections":sections,"flows":flows,"flow_analysis":analyze_flows(flows),
+      "privacy":"Authorized read-only audit. Credentials memory-only, never stored/logged/reported. Flow metadata only — no payload, message or call content."}
+
 # ---------------- Web UI with live progress ----------------
 JOBS = {}
 PAGE = """<!doctype html><html><head><meta charset=utf-8>
@@ -1372,6 +1727,20 @@ input,select,button{padding:.45rem;margin:.2rem} .risk{color:#b00020}</style></h
 <body><h1>Local Network Auditor v__V__</h1>
 <p>Authorized audit of <b>your own</b> network only. Credentials you type
 are used once in memory for read-only checks — never stored or logged.</p>
+<section style="border:2px solid #0b1f3a;border-radius:12px;padding:1rem;background:#eef6ff">
+<h2>STEP 0 — Full network access (god-level authorized audit)</h2>
+<p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
+<label><input type=checkbox id=dconsent> I own / am authorized to audit this network</label>
+<label>Owner/company <input id=downer placeholder="owner name"></label>
+<table><tr><th>Device</th><th>IP</th><th>Username</th><th>Password / API token</th></tr>
+<tr><td><select id=dkind><option>mikrotik</option><option>fortigate</option><option>pfsense</option><option>ubiquiti</option><option>switch</option><option>endpoint</option></select></td>
+<td><input id=dip placeholder="192.168.13.1"></td><td><input id=duser placeholder="admin"></td>
+<td><input id=dpass type=password placeholder="memory only"></td></tr></table>
+<label><input type=checkbox id=dnf> Also listen NetFlow/IPFIX</label>
+<label>UDP port <input id=dnfport type=number value=2055 size=6></label>
+<label>seconds <input id=dnfdur type=number value=15 size=5></label>
+<p><small>MikroTik Traffic Flow target = this PC IP : port. Without it, REST conntrack still gives all-device flows.</small></p>
+<button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
 <label>Subnet <input id=cidr value="__CIDR__" size=18></label>
 <button onclick=start()>1. Scan network</button>
 <div class=bar><div class=fill id=fill></div></div><p id=msg></p>
@@ -1453,10 +1822,23 @@ async function flowcollect(){if(!document.getElementById('consent').checked||!do
  document.getElementById('flowout').textContent='Collecting header metadata…';
  const s=await (await fetch('/api/flow-collect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent_owner:document.getElementById('owner').value,duration:+document.getElementById('flowdur').value})})).json();showflow(s);}
 async function flowdemo(){const s=await (await fetch('/api/flow-demo',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();showflow(s);}
+async function deepaudit(){
+ if(!document.getElementById('dconsent').checked||!document.getElementById('downer').value){alert('Consent + owner required');return;}
+ document.getElementById('deepout').textContent='Deep audit running (read-only)…';
+ const body={consent_owner:document.getElementById('downer').value,
+  targets:[{kind:document.getElementById('dkind').value,ip:document.getElementById('dip').value,
+   username:document.getElementById('duser').value,password:document.getElementById('dpass').value}],
+  netflow:{enabled:document.getElementById('dnf').checked,port:+document.getElementById('dnfport').value,duration:+document.getElementById('dnfdur').value}};
+ document.getElementById('dpass').value='';
+ const s=await (await fetch('/api/deep-audit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+ window._deep=s; window._flow=s.flow_analysis;
+ document.getElementById('deepout').innerHTML=(s.sections||[]).map(sec=>'<h3>'+sec.title+'</h3><ul>'+sec.findings.map(x=>'<li>'+x+'</li>').join('')+'</ul>'+(sec.needs_enabling.length?'<b>Needs enabling:</b><ul>'+sec.needs_enabling.map(x=>'<li>'+x+'</li>').join('')+'</ul>':'')).join('')+
+ '<h3>All-device traffic</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(s.flow_analysis.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table><ul>'+(s.flow_analysis.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul><p>'+s.privacy+'</p>';
+}
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers,app_usage:window._app||null,flow_analysis:window._flow||null})});
+  body:JSON.stringify({devices,answers,app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null})});
  document.getElementById('out').innerHTML=await r.text();
 }
 </script></body></html>"""
@@ -1518,8 +1900,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(collect_flows(body.get("duration",15), body.get("consent_owner",""))))
             elif self.path == "/api/flow-demo":
                 self._send(json.dumps({"method":"synthetic demo flows","analysis":analyze_flows(demo_flows())}))
+            elif self.path == "/api/deep-audit":
+                result=deep_access_audit(body); body=None
+                self._send(json.dumps(result))
+            elif self.path == "/api/netflow-collect":
+                if not body.get("consent_owner"):
+                    return self._send(json.dumps({"ok":False,"error":"consent required"}),code=400)
+                self._send(json.dumps(collect_netflow(body.get("duration",15),body.get("port",2055))))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis")})
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -1552,6 +1941,14 @@ def main(argv=None):
     pf.add_argument("--duration", type=int, default=15); pf.add_argument("--json", default="")
     pfa = sub.add_parser("flow-analyze", help="analyze flows JSON/CSV metadata")
     pfa.add_argument("file")
+    pdeep = sub.add_parser("deep-audit", help="full-access read-only deep audit (MikroTik/FortiGate/pfSense/UniFi/endpoint)")
+    pdeep.add_argument("--authorized",action="store_true"); pdeep.add_argument("--consent-owner",required=True)
+    pdeep.add_argument("--kind",default="mikrotik"); pdeep.add_argument("--ip",required=True)
+    pdeep.add_argument("--username",default=""); pdeep.add_argument("--netflow-port",type=int,default=0)
+    pdeep.add_argument("--netflow-seconds",type=int,default=15); pdeep.add_argument("--json",default="")
+    pnf = sub.add_parser("netflow-collect", help="NetFlow/IPFIX metadata collector")
+    pnf.add_argument("--authorized",action="store_true"); pnf.add_argument("--consent-owner",required=True)
+    pnf.add_argument("--port",type=int,default=2055); pnf.add_argument("--duration",type=int,default=15)
     pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
@@ -1562,6 +1959,20 @@ def main(argv=None):
             print("Refusing: pass --authorized only for networks you own / may assess."); return 2
         res=collect_flows(a.duration, a.consent_owner)
         print(json.dumps(res["analysis"], indent=2))
+        if a.json: open(a.json,"w").write(json.dumps(res,indent=2))
+        return 0 if res.get("ok") else 2
+    if a.cmd in ("deep-audit","netflow-collect"):
+        if not a.authorized:
+            print("Refusing: pass --authorized only for networks you own / may assess."); return 2
+        if a.cmd=="netflow-collect":
+            print(json.dumps(collect_netflow(a.duration,a.port),indent=2)); return 0
+        pw=""
+        if a.username:
+            import getpass; pw=getpass.getpass("Device password/token (memory only): ")
+        prof={"consent_owner":a.consent_owner,"targets":[{"kind":a.kind,"ip":a.ip,"username":a.username,"password":pw}],
+              "netflow":{"enabled":bool(a.netflow_port),"port":a.netflow_port or 2055,"duration":a.netflow_seconds}}
+        res=deep_access_audit(prof); pw=""
+        print(json.dumps(res,indent=2))
         if a.json: open(a.json,"w").write(json.dumps(res,indent=2))
         return 0 if res.get("ok") else 2
     if a.cmd == "app-test":

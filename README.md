@@ -129,3 +129,26 @@ pattern with time and volume (no contact, no content).
 - Live per-device/per-app bandwidth estimate, top talkers, anomaly hints:
   beaconing regularity, DNS tunneling indicators, exfiltration shape,
   internal port-scan pattern.
+
+## v4.0.0 — Full-access deep audit (god-level, authorized)
+First screen asks for full network access up front: consent + owner, then
+MikroTik / FortiGate / pfSense / Ubiquiti / switch / endpoint read-only
+credentials (memory only, never stored/logged/reported).
+
+- **MikroTik deep:** REST allowlist — resource/identity, interfaces, IP
+  addresses, DHCP leases, ARP, firewall filter/NAT, connection tracking,
+  queues, routes, DNS + DNS cache, services, users, update channel —
+  plus Torch traffic snapshot attempt. Connection tracking becomes
+  all-device flows, so WhatsApp call/message pattern is per device, not
+  only the audit PC.
+- **NetFlow/IPFIX collector:** UDP listener (default 2055), NetFlow v5,
+  v9 and IPFIX template parsing, metadata only. MikroTik: IP > Traffic
+  Flow > Targets = audit PC IP:2055.
+- **FortiGate / pfSense / UniFi:** read-only REST monitor/CMDB, pfSense
+  REST API, UniFi controller device/client stats (client tx/rx bytes).
+- **Endpoint agentless:** WinRM/SMB/RDP surface, SSH read-only allowlist.
+- CLI: `python local_network_auditor.py deep-audit --authorized
+  --consent-owner "Owner" --kind mikrotik --ip 192.168.13.1 --username admin
+  --netflow-port 2055 --netflow-seconds 30`
+- Still ethical by design: authorized only, read-only, metadata never
+  content, no exploitation/brute force/TLS interception/covert surveillance.
