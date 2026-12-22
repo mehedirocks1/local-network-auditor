@@ -1,67 +1,61 @@
 # Local Network Auditor
 
 Authorized, defensive audit of **your own** local network — what is
-missing: no real firewall? No VLANs? No MFA, backups, logging, EDR?
-Get a scored report (HTML/JSON) aligned with **CISA** guidance
-(Cybersecurity Performance Goals, Shields Up, #StopRansomware).
+missing: no real firewall? No VLANs? No MFA, backups, logging, UPS?
+Scored report (HTML/JSON) aligned with **CISA** guidance.
 
-**Web-based + CLI, Python standard library only.** It runs on a machine
-inside the LAN (a desktop app would need installers per OS; a local web
-UI works from any browser on the network, and the CLI suits scripts).
+**Web-based + CLI, Python standard library only** (optional `paramiko`
+for SSH checks). Runs on a machine inside the LAN; scan happens locally,
+the browser is only the interface.
 
-## Quick start
+## Quick start (Windows / Linux / macOS)
 
 ```bash
-# Web UI (localhost only by default)
-python3 local_network_auditor.py serve --authorized
-# open http://127.0.0.1:8765/
-
-# Share on trusted LAN only
-python3 local_network_auditor.py serve --authorized --bind 0.0.0.0 --port 8765
-
-# CLI audit with questionnaire answers
-python3 local_network_auditor.py audit --authorized \
-  --answers examples/sample-answers.json \
-  --html report.html --json report.json
-
-# Demo (no scanning)
-python3 local_network_auditor.py demo --html demo-report.html
+# 1. Download ZIP from GitHub, extract, open a terminal in the folder
+# 2. Install Python from python.org if needed (tick "Add to PATH")
+python local_network_auditor.py serve --authorized
+# 3. Open http://127.0.0.1:8765/
 ```
 
-## What it checks
+CLI:
 
-**Technical (this host + default gateway only, TCP connect, no exploitation):**
-- Own IP, subnet hint, default gateway, DNS servers, DHCP pattern hint
-  (gateway-as-DNS = ISP-router pattern)
-- Open common services with risk notes: Telnet/FTP/SMB/RDP/VNC/SNMP,
-  database ports (MySQL/PostgreSQL/Redis/MongoDB), CCTV RTSP, web admin
-- Extra hosts: private/loopback IPs only — public IPs are refused
+```bash
+python local_network_auditor.py discover --authorized --cidr 192.168.13.0/24
+python local_network_auditor.py audit --authorized --cidr 192.168.13.0/24 \
+  --answers examples/sample-answers.json --html report.html --json report.json
+```
 
-**CISA-aligned controls questionnaire (weighted scoring, grade A–F):**
-asset inventory · dedicated firewall · **VLAN segmentation** · guest
-Wi-Fi isolation · MFA · default-password removal · least privilege ·
-patching (14 days / KEV first) · vulnerability scanning · EDR ·
-**3-2-1 backups with tested restore** · central logging/SIEM ·
-encryption · SPF/DKIM/DMARC · protective DNS · Wi-Fi WPA3 ·
-VPN+MFA remote access (no exposed RDP) · physical security ·
-incident response plan · user training.
+## v1.2 — what's new
 
-Output: score %, grade, findings sorted critical→low with fixes and
-CISA references, and an explicit **missing-controls list**.
+- **Subnet discovery**: scans your private /24, lists every device with
+  IP, MAC (from the OS ARP table), open ports and risk notes, with a
+  **live progress bar** in the web UI.
+- **Device fingerprinting**: MikroTik (WinBox 8291 / API 8728-8729),
+  Fortinet/Palo Alto firewalls, Ubiquiti, CCTV (RTSP/Hikvision/Dahua),
+  printers, Windows/Linux hosts — by ports, MAC vendor and safe banner.
+- **Login check (read-only)**: for a router/firewall/MikroTik, type the
+  username/password in the web UI. Credentials are used **once, in
+  memory only — never stored, never logged**. MikroTik checks use
+  allowlisted REST `GET`s (version, risky services, user count, firewall
+  rule count, update channel). SSH checks run only allowlisted
+  `print`/`show` commands and need optional `pip install paramiko`.
+- **Questionnaire for the unscannable**: UPS/power, physical security,
+  backup policy, training, incident plan — plus the full CISA control
+  set (asset inventory, firewall, VLAN, MFA, patching/KEV, EDR,
+  3-2-1 backup, logging/SIEM, protective DNS, WPA3, VPN+MFA...).
 
 ## Safety / authorization
 
-- `--authorized` is required: only audit networks you own or have
-  written permission to assess.
-- No exploitation, no credential testing, no banner grabbing, no
-  scanning of third-party/public addresses.
-- Web UI binds `127.0.0.1` by default; `--bind 0.0.0.0` only on a
-  trusted LAN, and stop it when done.
+- `--authorized` required: only networks you own or may assess.
+- Private/loopback targets only — public IPs are refused.
+- No exploitation, no credential guessing, no configuration changes.
+- Web UI binds `127.0.0.1` by default. `--bind 0.0.0.0` exposes the
+  login form to your LAN — trusted networks only, stop it when done.
 
 ## Tests
 
 ```bash
-python3 -m unittest -v
+python -m unittest -v
 ```
 
 ## Author

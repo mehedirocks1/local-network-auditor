@@ -1,477 +1,481 @@
 #!/usr/bin/env python3
-"""Local Network Auditor — authorized, defensive audit of your own LAN.
+"""Local Network Auditor v1.2.0 — authorized defensive LAN audit.
 
-Web-based (runs on a machine inside the network, browser UI) plus CLI.
-Python standard library only. No exploitation, no credential testing,
-no scanning of other people's networks: technical checks touch only
-this host and its default gateway, and only with --authorized.
+Discovers devices on your OWN private subnet, fingerprints routers /
+firewalls / MikroTik by open ports and safe banners, optionally logs in
+with credentials you type in the web UI (memory only, never stored or
+logged) for READ-ONLY checks, shows live scan progress, and asks a
+questionnaire for things that cannot be scanned (UPS, physical security,
+backup policy...). CISA-aligned scoring. Python standard library only.
 
-Controls are aligned with CISA guidance (CISA Cybersecurity Performance
-Goals / Known Exploited Vulnerabilities era basics / "More than a
-Password" MFA guidance / Shields Up): asset inventory, MFA, patching,
-3-2-1 backups, logging, segmentation/VLANs, firewall, least privilege,
-encryption, EDR, vulnerability management and incident response.
+Safety: private/loopback targets only, --authorized required, no
+exploitation, no credential guessing, no config changes.
 """
-import argparse
-import html
-import ipaddress
-import json
-import os
-import platform
-import socket
-import sys
+import argparse, base64, concurrent.futures, html, ipaddress, json, os
+import re, socket, ssl, subprocess, sys, threading, time, urllib.request
+import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
 
-VERSION = "1.0.0"
-
-# ---------------------------------------------------------------- controls
-# (id, category, title, weight, question, recommendation, cisa_ref)
-CONTROLS = [
-    ("asset-inventory", "Asset Management", "Asset inventory maintained", 3,
-     "Do you keep an up-to-date inventory of every device on the network (PCs, phones, printers, cameras, IoT)?",
-     "Maintain a live asset inventory; unknown devices cannot be protected.",
-     "CISA CPG 1.A Asset Inventory"),
-    ("firewall", "Network Defense", "Dedicated firewall at the edge", 5,
-     "Is there a dedicated firewall (e.g. FortiGate, pfSense, MikroTik with rules) between the LAN and the internet — not just the ISP router?",
-     "Deploy a stateful firewall with default-deny inbound rules; an ISP router alone is not a firewall strategy.",
-     "CISA CPG 2 / Shields Up network segmentation"),
-    ("vlan-segmentation", "Network Defense", "VLAN segmentation", 5,
-     "Are users, servers, guests, CCTV/IoT and management separated into different VLANs/subnets?",
-     "Segment with VLANs: users / servers / guest Wi-Fi / CCTV-IoT / management. One flat network lets ransomware reach everything.",
-     "CISA CPG 2.F Network Segmentation"),
-    ("guest-wifi", "Network Defense", "Guest Wi-Fi isolated", 3,
-     "Is guest Wi-Fi isolated from the internal LAN (client isolation, separate VLAN)?",
-     "Put guests on an isolated SSID/VLAN with no route to internal systems.",
-     "CISA CPG 2.F"),
-    ("mfa", "Identity", "MFA everywhere important", 5,
-     "Is multi-factor authentication enforced for email, VPN, firewall/router admin, Microsoft 365/Google Workspace and banking?",
-     "Enforce phishing-resistant MFA on all remote access and admin accounts first.",
-     "CISA More Than a Password / CPG 2.H MFA"),
-    ("unique-admin", "Identity", "Unique admin accounts, no defaults", 4,
-     "Have all default passwords (router, firewall, cameras, printers) been changed, with unique named admin accounts?",
-     "Change every default credential; use named admin accounts so actions are attributable.",
-     "CISA CPG 2.A Changing Default Passwords"),
-    ("least-privilege", "Identity", "Least privilege / no daily admin", 3,
-     "Do daily users run without local administrator rights, with admin access granted only when needed?",
-     "Remove standing local-admin rights; use separate admin accounts for elevation.",
-     "CISA CPG 2.E Least Privilege"),
-    ("patching", "Vulnerability Management", "Patching within 14 days", 5,
-     "Are OS, browser, firewall/router firmware and applications patched within 14 days (critical within 48 hours)?",
-     "Automate patching; internet-facing and CISA KEV items first.",
-     "CISA CPG 1.E / KEV catalog"),
-    ("vuln-scanning", "Vulnerability Management", "Regular vulnerability scanning", 3,
-     "Do you run vulnerability scans / audits of the network at least monthly and track fixes?",
-     "Scan monthly, track remediation to closure — findings without fixes do not reduce risk.",
-     "CISA CPG 1.F Vulnerability Management"),
-    ("edr", "Endpoint Defense", "EDR / modern antivirus on all endpoints", 4,
-     "Does every PC/server run EDR or modern antivirus with tamper protection and central visibility?",
-     "Deploy EDR on 100% of endpoints including servers; alert on disabled agents.",
-     "CISA CPG 3 / Shields Up"),
-    ("backups-321", "Resilience", "3-2-1 backups, tested restore", 5,
-     "Do you keep 3 copies of critical data, on 2 media, 1 offsite/offline — and test restoring at least quarterly?",
-     "Implement 3-2-1 backups with an offline/immutable copy; an untested backup is a hope, not a backup.",
-     "CISA CPG 2.R Backups / #StopRansomware Guide"),
-    ("logging", "Detection", "Central logging / SIEM", 4,
-     "Are firewall, server and login logs collected centrally (SIEM/syslog) and reviewed for failed logins and anomalies?",
-     "Forward logs to a central store, retain 90+ days, alert on brute force and impossible travel.",
-     "CISA CPG 3.A Log Collection"),
-    ("encryption", "Data Protection", "Encryption in transit and at rest", 3,
-     "Is sensitive data encrypted in transit (HTTPS/VPN) and at rest (BitLocker/LUKS/full-disk)?",
-     "Enable full-disk encryption on laptops/servers; never send credentials over plain HTTP/Telnet/FTP.",
-     "CISA CPG 2.K / 2.L Encryption"),
-    ("email-security", "Email & Web", "Email authentication SPF/DKIM/DMARC", 3,
-     "Are SPF, DKIM and DMARC (p=quarantine/reject) configured for your domain, with anti-phishing filtering?",
-     "Publish SPF+DKIM+DMARC and train staff: OTP codes are never shared, even with 'the bank'.",
-     "CISA CPG 2.M Email Security"),
-    ("dns-filtering", "Email & Web", "Protective DNS filtering", 2,
-     "Does DNS filter known malicious/phishing domains for all devices?",
-     "Use protective DNS (firewall DNS filter or a filtering resolver) for the whole LAN.",
-     "CISA Protective DNS guidance"),
-    ("wifi-security", "Network Defense", "Wi-Fi WPA3/WPA2-Enterprise", 3,
-     "Is Wi-Fi WPA3 or WPA2-Enterprise (or strong WPA2-PSK passphrase), WPS disabled, SSID not leaking the company name?",
-     "Disable WPS, use a long passphrase or 802.1X, separate SSIDs per VLAN.",
-     "CISA Wi-Fi security guidance"),
-    ("remote-access", "Identity", "Secure remote access (VPN + MFA)", 4,
-     "Is remote access only via VPN with MFA — no exposed RDP/SSH/Telnet port-forwards to the internet?",
-     "Close direct RDP/SSH forwards; require VPN + MFA for all remote administration.",
-     "CISA CPG 2.H / Shields Up"),
-    ("physical", "Physical", "Network gear physically secured", 2,
-     "Are firewall/switches/servers in a locked room/rack with UPS power?",
-     "Lock the rack, add UPS, label cables — physical access bypasses most controls.",
-     "CISA CPG 1 / physical security basics"),
-    ("incident-response", "Resilience", "Incident response plan", 3,
-     "Is there a written incident response plan (who to call, how to isolate, how to restore) that has been exercised?",
-     "Write a one-page IR plan and tabletop it twice a year; decide before the incident, not during.",
-     "CISA CPG 4.A Incident Response Plan"),
-    ("user-training", "People", "Security awareness training", 2,
-     "Do staff get phishing/social-engineering training at least yearly (fake bank calls, OTP scams)?",
-     "Train quarterly with local examples; reward reporting, never punish it.",
-     "CISA CPG 2.I Security Awareness"),
+VERSION = "1.2.0"
+PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
+ 443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
+ 3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
+ 8080:"HTTP-alt",8291:"WinBox/MikroTik",8443:"HTTPS-alt",
+ 8728:"MikroTik API",8729:"MikroTik API-SSL",9100:"Printer",
+ 27017:"MongoDB",6379:"Redis",5432:"PostgreSQL"}
+RISKY = {21:"FTP sends credentials in clear text",23:"Telnet is clear text — disable",
+ 161:"SNMP may expose device data (check community string)",
+ 445:"SMB exposed on LAN — patch + restrict",3389:"RDP exposed — put behind VPN+MFA",
+ 5900:"VNC exposed — restrict",7547:"TR-069 CPE management exposed",
+ 3306:"Database port reachable",5432:"Database port reachable",
+ 6379:"Redis reachable — must require auth",27017:"MongoDB reachable — must require auth",
+ 8291:"WinBox management reachable — restrict to admin VLAN",
+ 8728:"MikroTik API (plain) reachable — prefer API-SSL / restrict source"}
+# Small OUI hint table (first 3 MAC bytes, lowercase, no separators)
+OUI = {"4c5e0c":"MikroTik","d4ca6d":"MikroTik","6c3b6b":"MikroTik",
+ "e48d8c":"MikroTik","b869f4":"MikroTik","dc2c6e":"MikroTik",
+ "00156d":"Ubiquiti","24a43c":"Ubiquiti","f09fc2":"Ubiquiti",
+ "001b17":"Palo Alto","000c29":"VMware","005056":"VMware",
+ "001a2b":"Cisco","000142":"Cisco","f866f2":"Cisco",
+ "0023ae":"Fortinet","00090f":"Fortinet","906cac":"Fortinet",
+ "001c7f":"TP-Link","50c7bf":"TP-Link","a42bb0":"TP-Link",
+ "001d0f":"D-Link","1cbdb9":"D-Link","c8d3a3":"Hikvision",
+ "bcad28":"Hikvision","001f54":"Dahua","a0bd1d":"Dahua"}
+CONTROLS = [  # id, title, weight, fix, cisa-ref, scannable?
+ ("asset_inventory","Asset inventory of all devices",3,"Keep a live inventory; unknown device = investigate","CPG 1.A",False),
+ ("firewall","Dedicated firewall (not only ISP router)",5,"Deploy a managed firewall with default-deny inbound","CPG 2",True),
+ ("vlan","VLAN segmentation (users/servers/IoT/guest)",5,"Segment IoT, CCTV, guests and servers into separate VLANs","CPG 2",True),
+ ("guest_wifi","Guest Wi-Fi isolated from LAN",3,"Enable client/AP isolation for guests","CPG 2",False),
+ ("mfa","MFA on admin, email and remote access",5,"Enforce MFA everywhere, admins first","CPG 2",True),
+ ("default_pw","Default passwords changed on all devices",5,"Change defaults on router, switches, CCTV, printers","CPG 2",True),
+ ("least_priv","Least-privilege admin accounts",3,"Separate daily and admin accounts","CPG 2",False),
+ ("patching","Patching within 14 days, KEV first",5,"Patch internet-facing and CISA KEV items first","CPG 1",True),
+ ("vuln_scan","Regular vulnerability scanning",3,"Scan monthly and after changes","CPG 1",False),
+ ("edr","EDR/antivirus on all endpoints",4,"Deploy EDR with tamper protection","CPG 3",False),
+ ("backup","3-2-1 backups with tested restore",5,"Offline/immutable copy + quarterly restore test","CPG 4",False),
+ ("logging","Central logging / SIEM",4,"Send firewall + server logs to one place, review weekly","CPG 3",True),
+ ("encryption","Encryption in transit and at rest",3,"HTTPS/TLS everywhere, disk encryption on laptops","CPG 2",True),
+ ("email_auth","SPF/DKIM/DMARC on your domain",3,"Publish SPF, DKIM and DMARC p=quarantine/reject","CPG 2",False),
+ ("protective_dns","Protective DNS filtering",3,"Use DNS filtering against malware/phishing domains","CPG 2",True),
+ ("wifi","Wi-Fi WPA3 (or WPA2-AES) strong passphrase",4,"Disable WPS, long unique passphrase","CPG 2",False),
+ ("remote_access","VPN+MFA remote access, no exposed RDP",5,"Close direct RDP/WinBox from internet","CPG 2",True),
+ ("ups_power","UPS for router/firewall/servers + tested runtime",3,"UPS sized for graceful shutdown, test quarterly","Resilience",False),
+ ("physical","Physical security (locked rack/room, CCTV)",3,"Lock network gear, restrict visitor access","CPG 5",False),
+ ("ir_plan","Incident response plan + contacts",3,"One-page plan: who to call, how to isolate","CPG 5",False),
+ ("training","User security awareness training",2,"Phishing/OTP training for all staff","CPG 5",False),
 ]
+SSH_ALLOWLIST = ["/system resource print","/system identity print",
+ "/ip firewall filter print count-only","/ip service print",
+ "/user print","/system package update print",
+ "show version","show running-config | include hostname"]
+MIKROTIK_REST = ["/rest/system/resource","/rest/system/identity",
+ "/rest/ip/service","/rest/user","/rest/ip/firewall/filter",
+ "/rest/system/package/update"]
 
-ANSWER_VALUES = {"yes": 1.0, "partial": 0.5, "no": 0.0}  # "na" excluded
-
-COMMON_PORTS = {
-    21: ("FTP", "high", "Clear-text file transfer; replace with SFTP/HTTPS."),
-    22: ("SSH", "medium", "Admin shell; key-only auth, never expose to internet without VPN/MFA."),
-    23: ("Telnet", "critical", "Clear-text admin access; disable immediately."),
-    25: ("SMTP", "medium", "Mail relay; ensure it is not an open relay."),
-    53: ("DNS", "low", "DNS service; ensure it does not answer the whole internet (amplification)."),
-    80: ("HTTP", "medium", "Plain HTTP admin/web; move to HTTPS."),
-    443: ("HTTPS", "low", "HTTPS service."),
-    445: ("SMB", "high", "Windows file sharing; ransomware favourite — never expose, segment it."),
-    161: ("SNMP", "high", "SNMP; default community strings leak the whole network map."),
-    3389: ("RDP", "critical", "Remote Desktop; brute-force target — VPN + MFA only."),
-    5900: ("VNC", "high", "Remote desktop; weak auth history — VPN only."),
-    8080: ("HTTP-alt", "medium", "Alternate web admin; check what it is and who can reach it."),
-    8443: ("HTTPS-alt", "low", "Alternate HTTPS admin."),
-    554: ("RTSP/CCTV", "medium", "Camera stream; cameras belong on an isolated VLAN."),
-    3306: ("MySQL", "high", "Database port reachable on LAN; restrict to app servers only."),
-    5432: ("PostgreSQL", "high", "Database port reachable on LAN; restrict to app servers only."),
-    6379: ("Redis", "critical", "Redis often has no auth; bind to localhost/app only."),
-    27017: ("MongoDB", "high", "Database port; require auth and restrict source IPs."),
-}
-
-
-# ---------------------------------------------------------------- discovery
-def default_gateway():
-    """Read default gateway from /proc/net/route (Linux) or fall back."""
+def is_private(ip):
     try:
-        with open("/proc/net/route") as fh:
-            for line in fh.readlines()[1:]:
-                parts = line.split()
-                if len(parts) > 2 and parts[1] == "00000000":
-                    return socket.inet_ntoa(bytes.fromhex(parts[2])[::-1])
-    except OSError:
-        pass
-    return None
-
-
-def dns_servers():
-    servers = []
-    try:
-        with open("/etc/resolv.conf") as fh:
-            for line in fh:
-                if line.strip().startswith("nameserver"):
-                    parts = line.split()
-                    if len(parts) > 1:
-                        servers.append(parts[1])
-    except OSError:
-        pass
-    return servers
-
-
-def own_ip():
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.connect(("8.8.8.8", 80))
-        ip = sock.getsockname()[0]
-        sock.close()
-        return ip
-    except OSError:
-        try:
-            return socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return None
-
-
-def subnet_hint(ip):
-    if not ip:
-        return None
-    try:
-        return str(ipaddress.ip_network(ip + "/24", strict=False))
+        a = ipaddress.ip_address(ip)
+        return a.is_private or a.is_loopback
     except ValueError:
-        return None
+        return False
 
-
-def check_port(host, port, timeout=0.6):
+def local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        s.connect(("192.168.1.1", 80)); return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+def gateway_dns():
+    """Best-effort gateway/DNS: Windows ipconfig, Linux /proc + resolv.conf."""
+    gw, dns = None, []
+    if os.name == "nt":
+        try:
+            out = subprocess.run(["ipconfig","/all"], capture_output=True,
+                                 text=True, timeout=10).stdout
+            m = re.search(r"Default Gateway[ .]*: *([\d.]+)", out)
+            if m: gw = m.group(1)
+            dns = re.findall(r"DNS Servers[ .]*: *([\d.]+)", out)
+        except Exception: pass
+    else:
+        try:
+            for line in open("/proc/net/route"):
+                p = line.split()
+                if len(p) > 2 and p[1] == "00000000" and p[2] != "00000000":
+                    gw = socket.inet_ntoa(bytes.fromhex(p[2])[::-1]); break
+        except OSError: pass
+        try:
+            dns = re.findall(r"nameserver\s+([\d.]+)", open("/etc/resolv.conf").read())
+        except OSError: pass
+    return gw, dns
+
+def arp_table():
+    """MACs already known to the OS (no extra traffic)."""
+    table = {}
+    try:
+        out = subprocess.run(["arp","-a"], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return table
+    for ip, mac in re.findall(r"(\d+\.\d+\.\d+\.\d+)\D+([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})", out):
+        table[ip] = mac.lower().replace("-", ":")
+    return table
+
+def probe(ip, port, timeout=0.6):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
             return True
     except OSError:
         return False
 
+def banner(ip, port):
+    """Safe identification only: SSH greeting line / HTTP title."""
+    try:
+        if port == 22:
+            with socket.create_connection((ip, port), timeout=2) as s:
+                return s.recv(120).decode(errors="ignore").strip()[:100]
+        if port in (80, 8080, 8000):
+            req = urllib.request.Request(f"http://{ip}:{port}/",
+                                         headers={"User-Agent":"LocalNetworkAuditor"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                body = r.read(4096).decode(errors="ignore")
+            m = re.search(r"<title[^>]*>([^<]{1,80})", body, re.I)
+            server = r.headers.get("Server","")
+            return " ".join(x for x in [server, m.group(1).strip() if m else ""] if x)[:100]
+    except Exception:
+        return ""
+    return ""
 
-def scan_host(host, ports=None, timeout=0.6):
-    """TCP-connect check of common ports on ONE authorized host."""
-    results = []
-    for port in (ports or sorted(COMMON_PORTS)):
-        if check_port(host, port, timeout):
-            name, risk, note = COMMON_PORTS.get(port, ("unknown", "low", ""))
-            results.append({"port": port, "service": name, "risk": risk, "note": note})
-    return results
+def fingerprint(open_ports, mac="", banner_text=""):
+    ports = set(open_ports); vendor = OUI.get(mac.replace(":","")[:6], "")
+    b = banner_text.lower()
+    if 8291 in ports or 8728 in ports or 8729 in ports or "mikrotik" in b or vendor == "MikroTik":
+        return "MikroTik router/firewall", "MikroTik"
+    if vendor in ("Fortinet","Palo Alto") or "fortigate" in b or "palo alto" in b:
+        return "Firewall appliance", vendor
+    if vendor == "Ubiquiti" or "ubiquiti" in b or "unifi" in b:
+        return "Ubiquiti network device", "Ubiquiti"
+    if vendor in ("Hikvision","Dahua") or 554 in ports:
+        return "CCTV camera/NVR", vendor or "CCTV"
+    if 9100 in ports: return "Printer", vendor
+    if ports & {80,443,8080,8443} and ports & {53,7547}:
+        return "Router / gateway (likely)", vendor
+    if 445 in ports or 3389 in ports: return "Windows host/server", vendor
+    if 22 in ports: return "Linux/SSH host", vendor
+    if ports & {80,443,8080,8443}: return "Web-managed device", vendor
+    return "Unknown device", vendor
 
+def scan_host(ip, ports=None):
+    ports = ports or sorted(PORTS)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
+        results = dict(zip(ports, ex.map(lambda p: probe(ip, p), ports)))
+    open_ports = [p for p, ok in results.items() if ok]
+    text = ""
+    for p in (22, 80, 8080):
+        if p in open_ports:
+            text = banner(ip, p)
+            if text: break
+    return open_ports, text
 
-def discover():
-    gw = default_gateway()
-    ip = own_ip()
-    return {
-        "hostname": socket.gethostname(),
-        "platform": platform.platform(),
-        "own_ip": ip,
-        "subnet_hint_/24": subnet_hint(ip),
-        "default_gateway": gw,
-        "dns_servers": dns_servers(),
-        "dhcp_hint": ("Gateway also serves DNS — typical ISP-router DHCP setup; "
-                      "check whether a real firewall/DHCP server should own this role."
-                      if gw and gw in dns_servers() else
-                      "DNS is separate from gateway — check DHCP scope options match this design."),
-    }
+def discover(cidr, progress=None, max_hosts=254):
+    """Scan a private /24-ish subnet. progress(done,total,msg) callback."""
+    net = ipaddress.ip_network(cidr, strict=False)
+    if not (net.is_private or net.is_loopback):
+        raise ValueError("Only private/loopback networks may be scanned")
+    hosts = [str(h) for h in net.hosts()][:max_hosts]
+    macs = arp_table(); devices = []; done = 0; lock = threading.Lock()
+    quick = [22,23,53,80,161,443,445,554,3389,7547,8080,8291,8443,8728,8729,9100]
+    def check(ip):
+        nonlocal done
+        open_ports, text = scan_host(ip, quick)
+        with lock:
+            done += 1
+            if progress: progress(done, len(hosts), f"Scanned {ip}")
+        if not open_ports and ip not in macs:
+            return None
+        kind, vendor = fingerprint(open_ports, macs.get(ip,""), text)
+        return {"ip":ip,"mac":macs.get(ip,""),"open_ports":open_ports,
+                "services":{str(p):PORTS.get(p,"") for p in open_ports},
+                "banner":text,"type":kind,"vendor":vendor,
+                "risks":[RISKY[p] for p in open_ports if p in RISKY],
+                "login_candidate": bool(set(open_ports) & {22,80,443,8080,8291,8443,8728,8729})}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+        for dev in ex.map(check, hosts):
+            if dev: devices.append(dev)
+    devices.sort(key=lambda d: ipaddress.ip_address(d["ip"]))
+    return devices
 
-
-# ---------------------------------------------------------------- scoring
-def score_controls(answers):
-    """answers: {control_id: yes|partial|no|na}. Returns scored rows."""
-    rows, earned, possible = [], 0.0, 0.0
-    for cid, cat, title, weight, question, rec, ref in CONTROLS:
-        ans = str(answers.get(cid, "no")).lower()
-        if ans == "na":
-            rows.append({"id": cid, "category": cat, "title": title, "weight": weight,
-                         "answer": "na", "points": None, "recommendation": rec, "ref": ref})
+def mikrotik_rest_check(ip, username, password):
+    """Read-only GETs on allowlisted MikroTik REST endpoints.
+    Credentials live only in this call frame; never stored/logged."""
+    findings, token = [], base64.b64encode(f"{username}:{password}".encode()).decode()
+    ctx = ssl._create_unverified_context()
+    for scheme, port in (("https",443),("http",80)):
+        try:
+            req = urllib.request.Request(f"{scheme}://{ip}:{port}/rest/system/resource",
+                headers={"Authorization":f"Basic {token}"})
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
+                data = json.loads(r.read().decode(errors="ignore"))
+            findings.append(f"MikroTik RouterOS {data.get('version','?')} "
+                            f"board {data.get('board-name','?')} uptime {data.get('uptime','?')}")
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (401,403):
+                return {"ok":False,"error":"Login rejected by device (check username/password)"}
             continue
-        value = ANSWER_VALUES.get(ans, 0.0)
-        points = weight * value
-        earned += points
-        possible += weight
-        rows.append({"id": cid, "category": cat, "title": title, "weight": weight,
-                     "answer": ans, "points": points, "recommendation": rec, "ref": ref})
-    percent = round(100 * earned / possible, 1) if possible else 0.0
-    return rows, percent
+        except Exception:
+            continue
+    else:
+        return {"ok":False,"error":"MikroTik REST not reachable (enable www/www-ssl service or use SSH)"}
+    for path in MIKROTIK_REST[1:]:
+        try:
+            req = urllib.request.Request(f"{scheme}://{ip}:{port}{path}",
+                headers={"Authorization":f"Basic {token}"})
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
+                data = json.loads(r.read().decode(errors="ignore"))
+            if path.endswith("/ip/service"):
+                bad = [s.get("name") for s in data if s.get("disabled") in ("false",False)
+                       and s.get("name") in ("telnet","ftp","api","www")]
+                findings.append("Risky services enabled: " + (", ".join(bad) if bad else "none of telnet/ftp/api/www"))
+            elif path.endswith("/user"):
+                findings.append(f"Admin/user accounts: {len(data)}")
+            elif path.endswith("firewall/filter"):
+                findings.append(f"Firewall filter rules: {len(data)}" +
+                                (" — WARNING: no filter rules!" if not data else ""))
+            elif path.endswith("package/update"):
+                findings.append(f"Update channel: {data.get('channel','?')}, "
+                                f"latest {data.get('latest-version','unknown')}")
+        except Exception:
+            findings.append(f"{path}: not readable with this account")
+    return {"ok":True,"findings":findings}
 
-
-def grade(percent):
-    for cut, letter in [(90, "A"), (75, "B"), (60, "C"), (40, "D")]:
-        if percent >= cut:
-            return letter
-    return "F"
-
-
-def build_findings(discovery, host_scans, rows):
+def ssh_check(ip, username, password):
+    """Read-only allowlisted commands via paramiko IF installed."""
+    try:
+        import paramiko  # optional, not required
+    except ImportError:
+        return {"ok":False,"error":"SSH check needs optional paramiko "
+                "(pip install paramiko). MikroTik REST check works without it."}
     findings = []
-    for row in rows:
-        if row["answer"] == "no":
-            findings.append({"severity": "high" if row["weight"] >= 4 else "medium",
-                             "title": "Missing: " + row["title"],
-                             "detail": row["recommendation"], "ref": row["ref"]})
-        elif row["answer"] == "partial":
-            findings.append({"severity": "medium",
-                             "title": "Partial: " + row["title"],
-                             "detail": row["recommendation"], "ref": row["ref"]})
-    for host, services in host_scans.items():
-        for svc in services:
-            if svc["risk"] in ("critical", "high"):
-                findings.append({"severity": svc["risk"],
-                                 "title": f"{svc['service']} ({svc['port']}) open on {host}",
-                                 "detail": svc["note"], "ref": "Local scan (authorized)"})
-    gw = discovery.get("default_gateway")
-    if gw and gw in discovery.get("dns_servers", []):
-        findings.append({"severity": "low", "title": "Gateway is also DNS/DHCP (ISP-router pattern)",
-                         "detail": discovery["dhcp_hint"], "ref": "Discovery"})
-    order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    return sorted(findings, key=lambda f: order.get(f["severity"], 9))
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        client.connect(ip, username=username, password=password, timeout=8,
+                       look_for_keys=False, allow_agent=False)
+        for cmd in SSH_ALLOWLIST[:6]:
+            _, out, _ = client.exec_command(cmd, timeout=8)
+            text = out.read().decode(errors="ignore").strip()
+            if text: findings.append(f"$ {cmd}\n{text[:600]}")
+    except Exception as e:
+        return {"ok":False,"error":f"SSH login/check failed: {type(e).__name__}"}
+    finally:
+        client.close()
+    return {"ok":True,"findings":findings}
 
+def score(answers):
+    total = got = 0; missing = []
+    for cid, title, weight, fix, ref, _ in CONTROLS:
+        ans = str(answers.get(cid,"no")).lower()
+        if ans == "na": continue
+        total += weight
+        got += weight if ans == "yes" else weight/2 if ans == "partial" else 0
+        if ans != "yes": missing.append({"id":cid,"title":title,"fix":fix,"ref":ref,"status":ans})
+    pct = round(100*got/total,1) if total else 0
+    grade = "A" if pct>=90 else "B" if pct>=75 else "C" if pct>=60 else "D" if pct>=40 else "F"
+    return pct, grade, missing
 
-def run_audit(answers=None, scan=True, extra_hosts=None):
-    answers = answers or {}
-    discovery = discover()
-    host_scans = {}
-    if scan:
-        targets = []
-        if discovery["own_ip"]:
-            targets.append(discovery["own_ip"])
-        if discovery["default_gateway"]:
-            targets.append(discovery["default_gateway"])
-        for host in (extra_hosts or []):
-            # Only private/loopback targets are ever scanned.
-            try:
-                if ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback:
-                    targets.append(host)
-            except ValueError:
-                pass
-        for host in dict.fromkeys(targets):
-            host_scans[host] = scan_host(host)
-    rows, percent = score_controls(answers)
-    return {
-        "tool": "local-network-auditor", "version": VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "discovery": discovery,
-        "host_scans": host_scans,
-        "score_percent": percent, "grade": grade(percent),
-        "controls": rows,
-        "findings": build_findings(discovery, host_scans, rows),
-        "missing_controls": [r["title"] for r in rows if r["answer"] == "no"],
-    }
+def build_report(devices, answers, extra=None):
+    pct, grade, missing = score(answers)
+    gw, dns = gateway_dns()
+    return {"tool":"Local Network Auditor","version":VERSION,
+      "generated":datetime.now(timezone.utc).isoformat(),
+      "this_host":local_ip(),"gateway":gw,"dns":dns,
+      "devices":devices,"score_percent":pct,"grade":grade,
+      "missing_controls":missing,"answers":answers,"extra":extra or {}}
 
+def report_html(rep):
+    dev_rows = "".join(
+      f"<tr><td>{html.escape(d['ip'])}</td><td>{html.escape(d['type'])}</td>"
+      f"<td>{html.escape(d.get('mac',''))}</td>"
+      f"<td>{', '.join(str(p) for p in d['open_ports'])}</td>"
+      f"<td>{html.escape('; '.join(d.get('risks',[])))}</td></tr>"
+      for d in rep["devices"]) or "<tr><td colspan=5>No devices found</td></tr>"
+    miss = "".join(f"<li><b>{html.escape(m['title'])}</b> ({m['status']}) — "
+                   f"{html.escape(m['fix'])} <i>[{html.escape(m['ref'])}]</i></li>"
+                   for m in rep["missing_controls"])
+    return f"""<!doctype html><html><head><meta charset=utf-8>
+<title>Local Network Audit</title><style>body{{font-family:system-ui;margin:2rem}}
+table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:.4rem}}</style></head>
+<body><h1>Local Network Audit — {rep['score_percent']}% (Grade {rep['grade']})</h1>
+<p>Generated {html.escape(rep['generated'])} · Gateway {html.escape(str(rep['gateway']))}
+· DNS {html.escape(', '.join(rep['dns']))}</p>
+<h2>Devices discovered ({len(rep['devices'])})</h2>
+<table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
+<h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul></body></html>"""
 
-# ---------------------------------------------------------------- report
-def render_html(report):
-    d = report["discovery"]
-    sev_color = {"critical": "#b91c1c", "high": "#ea580c", "medium": "#ca8a04", "low": "#2563eb"}
-    findings = "".join(
-        f'<tr><td style="color:{sev_color.get(f["severity"], "#333")};font-weight:700">'
-        f'{html.escape(f["severity"].upper())}</td><td>{html.escape(f["title"])}</td>'
-        f'<td>{html.escape(f["detail"])}</td><td>{html.escape(f["ref"])}</td></tr>'
-        for f in report["findings"]) or '<tr><td colspan="4">No findings.</td></tr>'
-    controls = "".join(
-        f'<tr><td>{html.escape(r["category"])}</td><td>{html.escape(r["title"])}</td>'
-        f'<td>{html.escape(r["answer"])}</td><td>{"" if r["points"] is None else r["points"]}/{r["weight"]}</td></tr>'
-        for r in report["controls"])
-    scans = "".join(
-        f'<h3>{html.escape(host)}</h3><ul>' +
-        ("".join(f'<li>{s["port"]} {html.escape(s["service"])} ({html.escape(s["risk"])})</li>'
-                 for s in services) or "<li>No common ports open</li>") + "</ul>"
-        for host, services in report["host_scans"].items()) or "<p>Scan skipped.</p>"
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<title>Local Network Audit — {report['score_percent']}% ({report['grade']})</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#111827}}
-table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #d1d5db;padding:.45rem;text-align:left}}
-.score{{font-size:2.4rem;font-weight:800}}</style></head><body>
-<h1>Local Network Audit Report</h1>
-<p class="score">{report['score_percent']}% — Grade {report['grade']}</p>
-<p>Generated {html.escape(report['generated_at'])} · Host {html.escape(str(d['hostname']))} ·
-IP {html.escape(str(d['own_ip']))} · Gateway {html.escape(str(d['default_gateway']))} ·
-DNS {html.escape(', '.join(d['dns_servers']) or 'none found')}</p>
-<p>{html.escape(d['dhcp_hint'])}</p>
-<h2>Findings — what is missing / exposed</h2>
-<table><tr><th>Severity</th><th>Finding</th><th>Fix</th><th>Reference</th></tr>{findings}</table>
-<h2>Open services (this host + gateway only)</h2>{scans}
-<h2>CISA-aligned controls</h2>
-<table><tr><th>Category</th><th>Control</th><th>Answer</th><th>Points</th></tr>{controls}</table>
-<p><small>Authorized defensive audit only. Aligned with CISA Cybersecurity Performance Goals.</small></p>
-</body></html>"""
-
-
-# ---------------------------------------------------------------- web UI
-def questionnaire_html():
-    blocks = []
-    for cid, cat, title, weight, question, rec, ref in CONTROLS:
-        blocks.append(f"""<fieldset><legend>{html.escape(cat)} — {html.escape(title)} (weight {weight})</legend>
-<p>{html.escape(question)}</p>
-<label><input type="radio" name="{cid}" value="yes"> Yes</label>
-<label><input type="radio" name="{cid}" value="partial"> Partial</label>
-<label><input type="radio" name="{cid}" value="no" checked> No</label>
-<label><input type="radio" name="{cid}" value="na"> N/A</label>
-<small>{html.escape(ref)}</small></fieldset>""")
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+# ---------------- Web UI with live progress ----------------
+JOBS = {}
+PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <title>Local Network Auditor</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:880px;margin:2rem auto;padding:0 1rem}}
-fieldset{{margin:1rem 0}}label{{margin-right:1rem}}button{{font-size:1.1rem;padding:.6rem 1.4rem}}</style></head>
-<body><h1>Local Network Auditor</h1>
-<p>Run this on a machine <b>inside your own network</b>. It checks this host + gateway
-and scores CISA-aligned controls: firewall, VLANs, MFA, patching, backups, logging and more.
-Authorized use only.</p>
-<form method="post" action="/audit">{''.join(blocks)}
-<p><label><input type="checkbox" name="scan" value="1" checked> Also check open ports on this host + gateway</label></p>
-<button type="submit">Run audit</button></form></body></html>"""
-
+<style>body{font-family:system-ui;margin:2rem;max-width:900px}
+.bar{height:22px;background:#eee;border-radius:6px;overflow:hidden}
+.fill{height:100%;width:0;background:#16794c;transition:width .3s}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.4rem}
+input,select,button{padding:.45rem;margin:.2rem} .risk{color:#b00020}</style></head>
+<body><h1>Local Network Auditor v__V__</h1>
+<p>Authorized audit of <b>your own</b> network only. Credentials you type
+are used once in memory for read-only checks — never stored or logged.</p>
+<label>Subnet <input id=cidr value="__CIDR__" size=18></label>
+<button onclick=start()>1. Scan network</button>
+<div class=bar><div class=fill id=fill></div></div><p id=msg></p>
+<div id=devices></div>
+<h2>2. Things that cannot be scanned</h2><div id=quiz></div>
+<button onclick=report()>3. Build report</button><div id=out></div>
+<script>
+let devices=[];
+const CONTROLS=__CONTROLS__;
+document.getElementById('quiz').innerHTML=CONTROLS.map(c=>
+ `<p>${c[1]} <select id=q_${c[0]}><option>no</option><option>partial</option>
+  <option>yes</option><option>na</option></select></p>`).join('');
+async function start(){
+ const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({cidr:document.getElementById('cidr').value})});
+ const {job}=await r.json();
+ const t=setInterval(async()=>{
+  const s=await (await fetch('/api/progress?job='+job)).json();
+  document.getElementById('fill').style.width=s.percent+'%';
+  document.getElementById('msg').textContent=s.percent+'% — '+s.message;
+  if(s.done){clearInterval(t);devices=s.devices||[];show();}
+ },400);
+}
+function show(){
+ document.getElementById('devices').innerHTML='<h2>Devices ('+devices.length+')</h2>'+
+ '<table><tr><th>IP</th><th>Type</th><th>Ports</th><th>Risks</th><th>Login check (read-only)</th></tr>'+
+ devices.map((d,i)=>`<tr><td>${d.ip}</td><td>${d.type}</td><td>${d.open_ports.join(', ')}</td>
+ <td class=risk>${(d.risks||[]).join('; ')}</td>
+ <td>${d.login_candidate?`<input id=u${i} placeholder=username size=10>
+ <input id=p${i} type=password placeholder=password size=10>
+ <button onclick=login(${i})>Check</button><div id=lr${i}></div>`:'—'}</td></tr>`).join('')+'</table>';
+}
+async function login(i){
+ const d=devices[i];
+ const r=await fetch('/api/login-check',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({ip:d.ip,type:d.type,
+   username:document.getElementById('u'+i).value,
+   password:document.getElementById('p'+i).value})});
+ document.getElementById('p'+i).value='';
+ const s=await r.json();
+ document.getElementById('lr'+i).innerHTML=s.ok?s.findings.join('<br>'):('<span class=risk>'+s.error+'</span>');
+}
+async function report(){
+ const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
+ const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({devices,answers})});
+ document.getElementById('out').innerHTML=await r.text();
+}
+</script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def _send(self, body, ctype="text/html; charset=utf-8"):
-        data = body.encode()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
+    def log_message(self, *a): pass  # never log requests (may carry credentials)
+    def _send(self, body, ctype="application/json", code=200):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data))); self.end_headers()
         self.wfile.write(data)
-
+    def _json(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            self._send(questionnaire_html())
-        elif self.path == "/health":
-            self._send(json.dumps({"ok": True, "version": VERSION}), "application/json")
+        if self.path == "/":
+            ip = local_ip(); cidr = ip.rsplit(".",1)[0] + ".0/24"
+            page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
+                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])))
+            self._send(page, "text/html; charset=utf-8")
+        elif self.path.startswith("/api/progress"):
+            job = self.path.split("job=")[-1]
+            self._send(json.dumps(JOBS.get(job, {"percent":0,"message":"unknown job","done":True})))
         else:
-            self.send_response(404); self.end_headers()
-
+            self._send('{"error":"not found"}', code=404)
     def do_POST(self):
-        if self.path != "/audit":
-            self.send_response(404); self.end_headers(); return
-        length = int(self.headers.get("Content-Length", 0))
-        form = parse_qs(self.rfile.read(length).decode())
-        answers = {cid: form.get(cid, ["no"])[0] for cid, *_ in CONTROLS}
-        report = run_audit(answers, scan="scan" in form)
-        if form.get("format", [""])[0] == "json":
-            self._send(json.dumps(report, indent=2), "application/json")
-        else:
-            self._send(render_html(report))
-
-
-# ---------------------------------------------------------------- CLI
-def require_authorized(args):
-    if not getattr(args, "authorized", False):
-        print("Refusing to run: pass --authorized to confirm this is your own "
-              "network or you have written permission to audit it.", file=sys.stderr)
-        sys.exit(2)
-
+        try:
+            body = self._json()
+            if self.path == "/api/scan":
+                cidr = body.get("cidr","")
+                net = ipaddress.ip_network(cidr, strict=False)
+                if not (net.is_private or net.is_loopback):
+                    return self._send(json.dumps({"error":"private networks only"}), code=400)
+                job = str(int(time.time()*1000))
+                JOBS[job] = {"percent":0,"message":"starting","done":False,"devices":[]}
+                def run():
+                    def prog(done, total, msg):
+                        JOBS[job].update(percent=round(100*done/total), message=msg)
+                    try:
+                        JOBS[job]["devices"] = discover(cidr, progress=prog)
+                        JOBS[job].update(percent=100, message="scan complete", done=True)
+                    except Exception as e:
+                        JOBS[job].update(message=f"error: {e}", done=True)
+                threading.Thread(target=run, daemon=True).start()
+                self._send(json.dumps({"job":job}))
+            elif self.path == "/api/login-check":
+                ip = body.get("ip","")
+                if not is_private(ip):
+                    return self._send(json.dumps({"ok":False,"error":"private IPs only"}), code=400)
+                user, pw = body.get("username",""), body.get("password","")
+                if "MikroTik" in body.get("type",""):
+                    result = mikrotik_rest_check(ip, user, pw)
+                    if not result["ok"]:
+                        alt = ssh_check(ip, user, pw)
+                        if alt["ok"]: result = alt
+                else:
+                    result = ssh_check(ip, user, pw)
+                pw = None; body = None  # drop credential references
+                self._send(json.dumps(result))
+            elif self.path == "/api/report":
+                rep = build_report(body.get("devices",[]), body.get("answers",{}))
+                self._send(report_html(rep), "text/html; charset=utf-8")
+            else:
+                self._send('{"error":"not found"}', code=404)
+        except Exception as e:
+            self._send(json.dumps({"error":str(e)}), code=400)
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Authorized local network audit (CISA-aligned).")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p_audit = sub.add_parser("audit", help="Run audit from CLI")
-    p_audit.add_argument("--authorized", action="store_true")
-    p_audit.add_argument("--answers", help="JSON file {control_id: yes|partial|no|na}")
-    p_audit.add_argument("--no-scan", action="store_true")
-    p_audit.add_argument("--host", action="append", help="Extra private IP to check (repeatable)")
-    p_audit.add_argument("--json", dest="json_out")
-    p_audit.add_argument("--html", dest="html_out")
-
-    p_serve = sub.add_parser("serve", help="Web UI on this LAN machine")
-    p_serve.add_argument("--authorized", action="store_true")
-    p_serve.add_argument("--port", type=int, default=8765)
-    p_serve.add_argument("--bind", default="127.0.0.1",
-                         help="Default localhost only; use 0.0.0.0 to share on LAN (trusted network only)")
-
-    p_demo = sub.add_parser("demo", help="Sample report, no scanning")
-    p_demo.add_argument("--html", dest="html_out")
-
-    args = parser.parse_args(argv)
-
-    if args.cmd == "demo":
-        sample = {cid: ("yes" if i % 3 == 0 else "partial" if i % 3 == 1 else "no")
-                  for i, (cid, *_) in enumerate(CONTROLS)}
-        report = run_audit(sample, scan=False)
-        print(f"Demo score: {report['score_percent']}% grade {report['grade']}")
-        print("Missing:", ", ".join(report["missing_controls"]))
-        if args.html_out:
-            open(args.html_out, "w").write(render_html(report))
-            print("HTML:", args.html_out)
-        return 0
-
-    require_authorized(args)
-
-    if args.cmd == "serve":
-        server = ThreadingHTTPServer((args.bind, args.port), Handler)
-        print(f"Local Network Auditor v{VERSION}: http://{args.bind}:{args.port}/  (Ctrl+C to stop)")
-        if args.bind == "0.0.0.0":
-            print("WARNING: reachable from the LAN — trusted network only, stop when done.")
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        return 0
-
-    answers = {}
-    if args.answers:
-        answers = json.load(open(args.answers))
-    report = run_audit(answers, scan=not args.no_scan, extra_hosts=args.host)
-    print(f"Score: {report['score_percent']}%  Grade: {report['grade']}")
-    print(f"Host {report['discovery']['own_ip']}  Gateway {report['discovery']['default_gateway']}  "
-          f"DNS {', '.join(report['discovery']['dns_servers']) or '-'}")
-    for f in report["findings"]:
-        print(f"[{f['severity'].upper()}] {f['title']} — {f['detail']}")
-    if args.json_out:
-        open(args.json_out, "w").write(json.dumps(report, indent=2))
-        print("JSON:", args.json_out)
-    if args.html_out:
-        open(args.html_out, "w").write(render_html(report))
-        print("HTML:", args.html_out)
+    ap = argparse.ArgumentParser(description="Local Network Auditor " + VERSION)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("serve","discover","audit"):
+        p = sub.add_parser(name); p.add_argument("--authorized", action="store_true",
+            help="confirm this is your network / you have written permission")
+        p.add_argument("--cidr", default="")
+        if name == "serve":
+            p.add_argument("--bind", default="127.0.0.1"); p.add_argument("--port", type=int, default=8765)
+        if name == "audit":
+            p.add_argument("--answers", default=""); p.add_argument("--html", default="")
+            p.add_argument("--json", default="")
+    sub.add_parser("demo")
+    a = ap.parse_args(argv)
+    if a.cmd == "demo":
+        print(report_html(build_report([], {}))); return 0
+    if not a.authorized:
+        print("Refusing: pass --authorized only for networks you own / may assess.")
+        return 2
+    cidr = a.cidr or (local_ip().rsplit(".",1)[0] + ".0/24")
+    if a.cmd == "serve":
+        if a.bind not in ("127.0.0.1","localhost"):
+            print("WARNING: binding beyond localhost exposes the login form on your LAN.")
+        print(f"Open http://{a.bind}:{a.port}/  (Ctrl+C to stop)")
+        ThreadingHTTPServer((a.bind, a.port), Handler).serve_forever()
+    elif a.cmd == "discover":
+        devices = discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
+        print("\n" + json.dumps(devices, indent=2))
+    elif a.cmd == "audit":
+        answers = json.load(open(a.answers)) if a.answers else {}
+        devices = discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
+        rep = build_report(devices, answers)
+        print(f"\nScore {rep['score_percent']}% grade {rep['grade']}, "
+              f"{len(devices)} devices, {len(rep['missing_controls'])} missing controls")
+        if a.html: open(a.html,"w").write(report_html(rep))
+        if a.json: open(a.json,"w").write(json.dumps(rep, indent=2))
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

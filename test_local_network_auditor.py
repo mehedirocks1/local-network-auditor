@@ -1,93 +1,48 @@
-import json
-import socket
-import threading
-import unittest
-import urllib.request
+import json, threading, unittest, urllib.request
 from http.server import ThreadingHTTPServer
+import local_network_auditor as m
 
-import local_network_auditor as lna
-
-
-class ScoringTests(unittest.TestCase):
-    def test_all_yes_is_100_A(self):
-        rows, pct = lna.score_controls({c[0]: "yes" for c in lna.CONTROLS})
-        self.assertEqual(pct, 100.0)
-        self.assertEqual(lna.grade(pct), "A")
-
-    def test_all_no_is_0_F_and_missing_listed(self):
-        report = lna.run_audit({}, scan=False)
-        self.assertEqual(report["score_percent"], 0.0)
-        self.assertEqual(report["grade"], "F")
-        self.assertIn("Dedicated firewall at the edge", report["missing_controls"])
-        self.assertIn("VLAN segmentation", report["missing_controls"])
-
-    def test_partial_half_and_na_excluded(self):
-        answers = {c[0]: "na" for c in lna.CONTROLS}
-        answers["firewall"] = "partial"
-        rows, pct = lna.score_controls(answers)
-        self.assertEqual(pct, 50.0)
-
-    def test_controls_cover_cisa_basics(self):
-        ids = {c[0] for c in lna.CONTROLS}
-        for needed in ["asset-inventory", "mfa", "patching", "backups-321",
-                       "logging", "vlan-segmentation", "firewall",
-                       "least-privilege", "encryption", "edr",
-                       "vuln-scanning", "incident-response"]:
-            self.assertIn(needed, ids)
-
-
-class ScanTests(unittest.TestCase):
-    def test_check_port_open_and_closed(self):
-        srv = socket.socket()
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
-        port = srv.getsockname()[1]
+class T(unittest.TestCase):
+    def test_private_only(self):
+        self.assertTrue(m.is_private("192.168.13.1"))
+        self.assertFalse(m.is_private("8.8.8.8"))
+        with self.assertRaises(ValueError):
+            m.discover("8.8.8.0/24")
+    def test_fingerprint_mikrotik(self):
+        kind, vendor = m.fingerprint([80,8291,8728])
+        self.assertIn("MikroTik", kind); self.assertEqual(vendor, "MikroTik")
+        kind, _ = m.fingerprint([554], mac="c8:d3:a3:00:00:01")
+        self.assertIn("CCTV", kind)
+    def test_score_and_missing(self):
+        pct, grade, missing = m.score({"firewall":"yes","vlan":"no","ups_power":"na"})
+        self.assertTrue(0 < pct < 100)
+        self.assertIn("vlan", [x["id"] for x in missing])
+        self.assertNotIn("ups_power", [x["id"] for x in missing])
+    def test_discover_loopback_progress(self):
+        seen = []
+        devs = m.discover("127.0.0.0/30", progress=lambda d,t,msg: seen.append(d))
+        self.assertIsInstance(devs, list); self.assertTrue(seen)
+    def test_ssh_allowlist_readonly(self):
+        for cmd in m.SSH_ALLOWLIST:
+            self.assertNotRegex(cmd, r"(?i)\b(set|add|remove|delete|enable|disable)\b")
+    def test_web_ui_progress_and_login_guard(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        page = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+        self.assertIn("Scan network", page); self.assertIn("fill", page)
+        req = urllib.request.Request(base + "/api/login-check",
+            data=json.dumps({"ip":"8.8.8.8","username":"x","password":"y"}).encode(),
+            headers={"Content-Type":"application/json"})
         try:
-            self.assertTrue(lna.check_port("127.0.0.1", port, timeout=1))
-        finally:
-            srv.close()
-        self.assertFalse(lna.check_port("127.0.0.1", port, timeout=0.3))
-
-    def test_public_extra_host_never_scanned(self):
-        report = lna.run_audit({}, scan=True, extra_hosts=["8.8.8.8"])
-        self.assertNotIn("8.8.8.8", report["host_scans"])
-
-    def test_findings_flag_telnet_critical(self):
-        findings = lna.build_findings(
-            {"default_gateway": None, "dns_servers": [], "dhcp_hint": ""},
-            {"192.168.1.1": [{"port": 23, "service": "Telnet", "risk": "critical", "note": "x"}]},
-            [])
-        self.assertEqual(findings[0]["severity"], "critical")
-        self.assertIn("Telnet", findings[0]["title"])
-
-
-class ReportAndWebTests(unittest.TestCase):
-    def test_html_report_escapes_and_shows_score(self):
-        report = lna.run_audit({"firewall": "yes"}, scan=False)
-        page = lna.render_html(report)
-        self.assertIn("Grade", page)
-        self.assertIn("Missing: VLAN segmentation", page)
-        json.dumps(report)  # must be JSON-serializable
-
-    def test_web_ui_questionnaire_and_audit(self):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), lna.Handler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
-                body = r.read().decode()
-            self.assertIn("Local Network Auditor", body)
-            self.assertIn("VLAN", body)
-            data = b"firewall=yes&vlan-segmentation=no&format=json"
-            req = urllib.request.Request(f"http://127.0.0.1:{port}/audit", data=data)
-            with urllib.request.urlopen(req, timeout=10) as r:
-                report = json.loads(r.read())
-            self.assertIn("score_percent", report)
-            self.assertIn("VLAN segmentation", report["missing_controls"])
-        finally:
-            server.shutdown()
-
+            urllib.request.urlopen(req, timeout=5); self.fail("public IP accepted")
+        except urllib.error.HTTPError as e:
+            self.assertEqual(e.code, 400)
+        srv.shutdown()
+    def test_report_html(self):
+        rep = m.build_report([{"ip":"192.168.1.1","type":"MikroTik router/firewall",
+            "mac":"","open_ports":[8291],"risks":["x"]}], {})
+        self.assertIn("192.168.1.1", m.report_html(rep))
 
 if __name__ == "__main__":
     unittest.main()
