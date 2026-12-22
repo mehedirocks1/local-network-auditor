@@ -408,7 +408,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"8.0.0")
+        self.assertEqual(m.VERSION,"8.1.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -509,7 +509,7 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"8.0.0")
+        self.assertEqual(m.VERSION,"8.1.0")
 
 
 class V8AutoCheckTests(unittest.TestCase):
@@ -678,3 +678,45 @@ class V8AutoCheckTests(unittest.TestCase):
             self.assertEqual(code,200)
             self.assertTrue(json.loads(body)["gate_complete"])
         finally: srv.shutdown()
+
+
+class V81GuideTests(unittest.TestCase):
+    def test_every_group_has_bilingual_step_guide(self):
+        self.assertEqual(m.GUIDE_ORDER,
+            ["mikrotik","endpoint","identity","siem","cctv","backup","wifi"])
+        for gid in m.GUIDE_ORDER:
+            g=m.GUIDES[gid]
+            for k in ["title","title_en","why","who","time","sections",
+                      "fill","verify","trouble","safety"]:
+                self.assertTrue(g[k], (gid,k))
+            self.assertTrue(all(sec["steps"] for sec in g["sections"]))
+            text=m.guide_text(gid)
+            self.assertIn("কেন / Why",text); self.assertIn("যাচাই / Verify",text)
+            self.assertIn("সমস্যা হলে / Troubleshooting",text)
+        for g in m.INPUT_GROUPS:
+            self.assertEqual(g["guide"]["title_en"],
+                             m.GUIDES[g["id"]]["title_en"])
+    def test_guide_key_steps_present(self):
+        ident=m.guide_text("identity")
+        for n in ["entra.microsoft.com","App registrations","New client secret",
+                  "Value","Secret ID","User.Read.All","Policy.Read.All",
+                  "AuditLog.Read.All","Grant admin consent","OTP",
+                  "audit-bind","pip install ldap3","selector1"]:
+            self.assertIn(n,ident)
+        self.assertIn("Enable-PSRemoting",m.guide_text("endpoint"))
+        self.assertIn("TrustedHosts",m.guide_text("endpoint"))
+        self.assertIn("/system logging action set remote",m.guide_text("siem"))
+        self.assertIn("5514",m.guide_text("siem"))
+        self.assertIn("ISAPI",m.guide_text("cctv"))
+        self.assertIn("5001",m.guide_text("backup"))
+        self.assertIn("local admin",m.guide_text("wifi"))
+        self.assertIn("/ip service set www-ssl",m.guide_text("mikrotik"))
+        self.assertEqual(m.guide_text("bogus"),"")
+    def test_guides_in_wizard_page_and_cli(self):
+        page=m.PAGE
+        for n in ["guideHtml","guidebox","ধাপে ধাপে গাইড / Step-by-step guide",
+                  "Copy commands","কোন field-এ কী বসাবেন"]:
+            self.assertIn(n,page)
+        self.assertEqual(m.main(["guides","identity"]),0)
+        self.assertEqual(m.main(["guides","bogus"]),2)
+        self.assertEqual(m.VERSION,"8.1.0")

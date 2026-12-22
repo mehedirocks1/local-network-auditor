@@ -1,4 +1,4 @@
-# Local Network Auditor v8.0 — by Infrizo IT Solutions
+# Local Network Auditor v8.1 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,6 +8,22 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
+
+## v8.1 — step-by-step guide inside every input group (Bengali+English)
+
+"Give me an M365 API key" is useless if nobody knows how to make one — so
+every STEP 4 input group (and the STEP 1 MikroTik access) now carries a
+**📘 ধাপে ধাপে গাইড / Step-by-step guide**: why the input is needed, who
+must do it, the exact clicks/commands (M365 app registration + client
+secret + Graph read-only permissions + admin consent — no OTP for the
+tool; AD read-only bind user; WinRM/OpenSSH enable per PC or via GPO;
+syslog pointing for MikroTik/FortiGate/pfSense/Linux; CCTV ISAPI/ONVIF;
+Synology/NAS SSH; UniFi local admin; MikroTik www-ssl/api-ssl/SSH +
+Traffic Flow), which value goes in which field, how to verify, what to
+do when it fails (401/403/lockout/firewall), and how to remove the
+access after the audit. Commands have copy buttons. Same guides on CLI:
+`python local_network_auditor.py guides` (all) or `guides identity`
+(one group). Guide text lives in `auditor_collectors/guides.py`.
 
 ## v8.0 — wizard asks for every input, auto-checks, then reports
 

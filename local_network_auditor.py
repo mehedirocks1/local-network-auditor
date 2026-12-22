@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v8.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v8.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "8.0.0"
+VERSION = "8.1.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -37,11 +37,12 @@ except Exception:  # pragma: no cover
 # AD/M365, SIEM syslog, CCTV, backup/NAS, Wi-Fi controller), one file
 # per group in auditor_collectors/.
 try:
-    from auditor_collectors import INPUT_GROUPS, run_auto_checks
+    from auditor_collectors import INPUT_GROUPS, run_auto_checks, GUIDES, GUIDE_ORDER, guide_text
     from auditor_collectors.siem import SYSLOG
     from auditor_collectors.base import strip_secrets
 except Exception:  # pragma: no cover
     INPUT_GROUPS, run_auto_checks, SYSLOG = [], None, None
+    GUIDES, GUIDE_ORDER, guide_text = {}, [], (lambda gid: "")
     def strip_secrets(o): return o
 NETWATCH_STATE = {}
 OSINT_CACHE = {}
@@ -2127,6 +2128,11 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.7rem;margin:.7rem 0}
 .stat{background:#f4f8fc;border:1px solid var(--line);border-radius:12px;padding:.8rem}
 .stat b{font-size:1.35rem;color:var(--navy);display:block}
+.guidebox{background:#eef6ff;border:1.5px solid #0f6cbd55;border-radius:12px;padding:.8rem 1rem;margin:.7rem 0}
+.guidebox summary{cursor:pointer;font-weight:700;color:var(--navy)}
+.guidebox h4{margin:.9rem 0 .3rem;color:var(--navy)}
+.guidebox ol,.guidebox ul{margin:.3rem 0 .6rem;padding-left:1.4rem;line-height:1.55}
+.guidebox pre{background:#0b1f3a;color:#d7e9ff;border-radius:9px;padding:.7rem .9rem;overflow-x:auto;font-size:.86rem}
 .guide{background:#fff8e6;border:1.5px solid #e6b800;border-radius:12px;padding:1rem 1.2rem;margin:.8rem 0}
 #msg{font-weight:600;color:var(--navy)}
 /* v7 step-by-step wizard */
@@ -2189,7 +2195,9 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <label>UDP port <input id=dnfport type=number value=2055 size=6></label>
 <label>seconds <input id=dnfdur type=number value=15 size=5></label>
 <p><small>MikroTik Traffic Flow target = this PC IP : port. Without it, REST conntrack still gives all-device flows.</small></p>
-<details class=guide><summary>MikroTik services all OFF? One-click WinBox steps (2 minutes)</summary>
+<details class=guide><summary>📘 ধাপে ধাপে গাইড / Step-by-step guide — MikroTik service চালু করা (services all OFF? ২ মিনিট)</summary>
+<p><b>কেন / Why:</b> WinBox (8291) দিয়ে মানুষ login করতে পারে, কিন্তু tool script দিয়ে WinBox-এ ঢুকতে পারে না। সব device-এর traffic/firewall/DHCP দেখতে www-ssl (REST), api-ssl বা SSH-এর যেকোনো একটা চালু লাগবে, শুধু এই audit PC-র IP থেকে। / WinBox is for humans; the tool needs www-ssl, api-ssl or SSH, restricted to this audit PC.</p>
+<p><b>কে করবেন / Who:</b> MikroTik admin · <b>সময় / Time:</b> ২ মিনিট</p>
 <ol>
 <li>Open <b>WinBox</b>, connect to the MikroTik IP (or MAC), log in.</li>
 <li><b>IP &gt; Services</b>: enable <b>www-ssl</b>, <b>api-ssl</b>, <b>ssh</b>. Double-click each → <b>Available From</b> = <code>__PCIP__/32</code> (this audit PC only).</li>
@@ -2205,6 +2213,9 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 /ip traffic-flow set enabled=yes interfaces=all
 /ip traffic-flow target add dst-address=__PCIP__ port=2055 version=9</pre>
 <button class=ghost onclick="navigator.clipboard.writeText(document.getElementById('mtcmds').textContent);this.textContent='Copied ✓'">Copy terminal commands</button>
+<p><b>যাচাই / Verify:</b> Deep audit ফলাফলে RouterOS version + সব device-এর traffic table আসবে।</p>
+<p><b>সমস্যা হলে / Troubleshooting:</b> সব ConnectionRefused = service বন্ধ বা Available From-এ ভুল IP। Login rejected = password ভুল বা user group-এ api/rest policy নেই। Traffic table খালি = Traffic Flow target ভুল IP/port বা NetFlow listen tick দেওয়া হয়নি।</p>
+<p><b>নিরাপত্তা / Safety:</b> Available From সবসময় শুধু এই PC-র /32 রাখুন; audit শেষে দরকার না হলে www-ssl/api-ssl বন্ধ করে দিন।</p>
 <button class=ghost onclick=installparamiko(this)>Install paramiko (SSH deep check)</button>
 <span id=paramikoout class=mut></span></details>
 <button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
@@ -2259,7 +2270,7 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <button class=next onclick=goStep(4)>Continue: inputs + auto-check →</button></div></div>
 <div class=wstep id=step4>
 <section class=card><h2 style="margin-top:0">STEP 4 — Inputs for auto-check (all items)</h2>
-<p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
+<p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Each group has a <b>📘 step-by-step guide (Bengali+English)</b> — how to create the M365 app registration/API key, AD bind user, enable WinRM, CCTV/NAS/Wi-Fi login and syslog, which value goes in which field, and how to remove the access after. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
 <div id=gatebar></div>
 <div id=inputgroups></div>
 <p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);padding:.75rem 1.4rem" onclick=runAutoChecks()>▶ Run auto-checks with these inputs</button>
@@ -2360,12 +2371,27 @@ function answerQ(v){
 /* v8: input groups for auto-check + report gate */
 const INPUT_GROUPS=__INPUT_GROUPS__;
 window._auto=null;window._autoDone=new Set();
+function guideHtml(g){
+ const gd=g.guide;if(!gd)return '';
+ const list=(arr,tag)=>'<'+tag+'>'+(arr||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</'+tag+'>';
+ return `<details class=guidebox><summary>📘 ধাপে ধাপে গাইড / Step-by-step guide — ${esc(gd.title)}</summary>
+ <p><b>কেন / Why:</b> ${esc(gd.why)}</p>
+ <p><b>কে করবেন / Who:</b> ${esc(gd.who)}<br><b>সময় / Time:</b> ${esc(gd.time)}</p>
+ ${(gd.sections||[]).map(sec=>`<h4>${esc(sec.heading)}</h4>${list(sec.steps,'ol')}`
+   +((sec.code||[]).length?`<pre>${esc(sec.code.join('\n'))}</pre><button class=ghost type=button onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent);this.textContent='Copied ✓'">Copy commands</button>`:'')).join('')}
+ <h4>কোন field-এ কী বসাবেন / What goes in each field</h4>${list(gd.fill,'ul')}
+ <h4>যাচাই / Verify</h4>${list(gd.verify,'ul')}
+ <h4>সমস্যা হলে / Troubleshooting</h4>${list(gd.trouble,'ul')}
+ <h4>নিরাপত্তা / Safety</h4>${list(gd.safety,'ul')}
+ </details>`;
+}
 function renderInputGroups(){
  const box=document.getElementById('inputgroups');if(!box)return;
  box.innerHTML=INPUT_GROUPS.map(g=>`<details class=guide ${g.id==='endpoint'?'open':''}>
   <summary><b>${esc(g.title)}</b> <span id="gstat_${g.id}" class="pill down">not run</span><br>
   <small>Unlocks: ${esc((g.unlocks||[]).join(', '))}</small></summary>
   <p class=mut>${esc(g.asks)}</p>
+  ${guideHtml(g)}
   ${g.fields.map(f=>`<label>${esc(f.label)} <input id="in_${g.id}_${f.key}" ${f.secret?'type=password autocomplete=off':''} value="${esc(f.default||'')}" size=34></label><br>`).join('')}
   ${g.id==='endpoint'?'<button class=ghost onclick=fillTargets(\'endpoint\',[22,5985,5986,445,3389])>Auto-fill targets from scan</button>':''}
   ${g.id==='cctv'?'<button class=ghost onclick=fillTargets(\'cctv\',[554])>Auto-fill targets from scan</button>':''}
@@ -2787,17 +2813,28 @@ def main(argv=None):
     php.add_argument("--authorized",action="store_true"); php.add_argument("--consent-owner",required=True)
     php.add_argument("--ports",default="2222,2323,8081,33890"); php.add_argument("--duration",type=int,default=60)
     pin = sub.add_parser("inputs", help="list inputs the wizard asks for auto-check (v8)")
+    pg = sub.add_parser("guides", help="step-by-step preparation guides (Bengali+English) for every input group")
+    pg.add_argument("group", nargs="?", default="", help="mikrotik/endpoint/identity/siem/cctv/backup/wifi (blank = all)")
     psy = sub.add_parser("syslog", help="SIEM syslog listener on this PC (metadata only)")
     psy.add_argument("--authorized",action="store_true"); psy.add_argument("--consent-owner",required=True)
     psy.add_argument("--port",type=int,default=5514); psy.add_argument("--duration",type=int,default=60)
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "guides":
+        ids = [a.group] if a.group else list(GUIDE_ORDER)
+        for gid in ids:
+            text = guide_text(gid)
+            if not text:
+                print(f"unknown group '{gid}' — choose from: " + ", ".join(GUIDE_ORDER)); return 2
+            print(text); print()
+        return 0
     if a.cmd == "inputs":
         for g in INPUT_GROUPS:
             print(f"[{g['id']}] {g['title']}")
             print("  asks:", g["asks"])
             print("  fields:", ", ".join(f["key"]+(" (secret)" if f.get("secret") else "") for f in g["fields"]))
             print("  unlocks:", ", ".join(g["unlocks"]))
+            if g.get("guide"): print("  guide: python local_network_auditor.py guides", g["id"], "—", g["guide"]["title_en"])
         print(len(INPUT_GROUPS),"input groups"); return 0
     if a.cmd == "syslog":
         if not a.authorized:

@@ -6,6 +6,7 @@ auditor skips stays NOT VERIFIED — never counted safe.
 """
 from . import endpoint, identity, siem, cctv, backup_nas, wifi
 from .base import strip_secrets
+from .guides import GUIDES, GUIDE_ORDER, guide_for, guide_text
 
 COLLECTORS = {
     "endpoint": endpoint.collect,
@@ -18,6 +19,10 @@ COLLECTORS = {
 
 INPUT_GROUPS = [endpoint.GROUP, identity.GROUP, siem.GROUP, cctv.GROUP,
                 backup_nas.GROUP, wifi.GROUP]
+# v8.1: every input group carries its step-by-step preparation guide
+# (Bengali+English) so the wizard shows exactly how to complete it.
+for _g in INPUT_GROUPS:
+    _g["guide"] = guide_for(_g["id"])
 
 
 def run_auto_checks(inputs=None, devices=None, skip=None, hooks=None):
