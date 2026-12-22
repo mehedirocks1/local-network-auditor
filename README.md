@@ -1,4 +1,4 @@
-# Local Network Auditor v9.0 — by Infrizo IT Solutions
+# Local Network Auditor v10.0 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,6 +8,28 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
+
+## v10.0 — secret code: Demo vs Full Enterprise
+
+The page now starts by asking **"Do you have a secret code?"**
+
+- **No code → Demo mode:** local network check only — subnet scan, live
+  view/NetWatch, app usage test, hop/worm risk, protocol findings — and
+  a report with **recommendations for what your network is missing**
+  (no firewall/VLAN/endpoint protection/backup … and what to add).
+- **Secret code → Full Enterprise:** everything — MikroTik/firewall
+  deep login, endpoint/AD/M365/CCTV/NAS/Wi-Fi auto-checks, packet
+  table, OSINT, honeypot, SIEM, one-click Apply/Reverse and the 28
+  enterprise modules.
+
+**For the secret code, email info@infrizo.com.** Only a salted PBKDF2
+hash of the code is in the source — the code itself is not in GitHub,
+the zip or any report. The gate is enforced server-side (demo API calls
+to enterprise endpoints get HTTP 403; wrong codes are rate-limited),
+and on the CLI: `serve/audit --secret-code CODE` (or env
+`LNA_SECRET_CODE`); enterprise subcommands refuse without it. Honest
+limit: this is a demo/full sales gate, not signed licensing — anyone
+who can edit the source can remove it, so rotate the code if it leaks.
 
 ## v9.0 — one-click Apply, English-only UI, Reverse/Undo
 

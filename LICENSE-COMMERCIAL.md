@@ -1,16 +1,17 @@
 # Commercial Licensing — Local Network Auditor
 
-The Community edition is MIT-licensed (see LICENSE).
+The Demo edition (local network check + recommendations) is free to run.
+The **Full Enterprise** edition — MikroTik/firewall deep login,
+endpoint/AD/M365/CCTV/NAS/Wi-Fi auto-checks, packet table, OSINT,
+honeypot, SIEM, one-click Apply/Reverse and the 28 enterprise modules —
+is unlocked with a **secret code** issued by Infrizo IT Solutions.
 
-The Pro edition (scheduled audits, multi-site rollups, priority
-support, future signed-license features) is commercial software by
-Infrizo IT Solutions. Pro keys use the format
-`LNA-PRO-XXXX-XXXX-XXXX` and are issued per organisation/site.
-
-- One key = one organisation, unlimited audits on its own networks.
-- Auditing third-party networks requires that client's written
-  authorization; consultants need a Consultant key (contact us).
+- **For the secret code, email info@infrizo.com** (pricing per
+  organisation/site; consultants auditing client networks need written
+  client authorization).
+- Only a salted hash of the code ships in the source; the code itself
+  is never published. Do not share your code — it can be rotated.
 - No warranty; findings are advisory and must be validated before
   production changes.
 
-Pricing and keys: info@infrizo.com · https://infrizo.com
+Pricing and secret codes: info@infrizo.com · https://infrizo.com

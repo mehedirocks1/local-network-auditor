@@ -1,4 +1,4 @@
-import json, threading, unittest, urllib.request
+import json, pathlib, threading, unittest, urllib.request
 from http.server import ThreadingHTTPServer
 import local_network_auditor as m
 
@@ -49,7 +49,8 @@ class T(unittest.TestCase):
         try:
             urllib.request.urlopen(req, timeout=5); self.fail("public IP accepted")
         except urllib.error.HTTPError as e:
-            self.assertEqual(e.code, 400)
+            self.assertEqual(e.code, 403)  # v10: secret code required first
+            self.assertIn("info@infrizo.com", e.read().decode())
         srv.shutdown()
     def test_report_html(self):
         rep = m.build_report([{"ip":"192.168.1.1","type":"MikroTik router/firewall",
@@ -82,8 +83,8 @@ class V2Tests(unittest.TestCase):
         self.assertFalse(m.snmp_v2c_probe("8.8.8.8"))
     def test_endpoint_and_license(self):
         ep=m.endpoint_protection_local(); self.assertIn("detected",ep); self.assertIn("note",ep)
-        self.assertEqual(m.check_license("LNA-PRO-ABCD-1234-EFGH")["edition"],"Pro")
-        self.assertEqual(m.check_license("")["edition"],"Community")
+        self.assertEqual(m.check_license("")["edition"],"Demo")
+        self.assertEqual(m.check_license("wrong-code")["mode"],"demo")
     def test_branded_html_and_pdf(self):
         rep=m.build_report(self.DEVS,{})
         page=m.report_html(rep)
@@ -136,6 +137,8 @@ class V21MikroTikFallbackTests(unittest.TestCase):
         self.assertIn("partial audit", page); self.assertIn("Needs enabling", page)
         self.assertIn(b"partial audit", m.report_pdf(rep))
     def test_handler_mikrotik_loopback_never_fails(self):
+        m.SESSION["unlocked"]=True
+        self.addCleanup(lambda: m.SESSION.update(unlocked=False,attempts=0,locked_until=0))
         srv = ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
@@ -420,7 +423,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"9.0.0")
+        self.assertEqual(m.VERSION,"10.0.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -481,6 +484,8 @@ class V6LiveTests(unittest.TestCase):
             hp.stop()
         self.assertFalse(hp.status()["running"])
     def test_v6_ui_auto_live_packet_netwatch_osint_honeypot(self):
+        m.SESSION["unlocked"]=True  # full enterprise (v10 secret-code gate)
+        self.addCleanup(lambda: m.SESSION.update(unlocked=False,attempts=0,locked_until=0))
         srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         try:
@@ -521,7 +526,7 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"9.0.0")
+        self.assertEqual(m.VERSION,"10.0.0")
 
 
 class V8AutoCheckTests(unittest.TestCase):
@@ -668,6 +673,8 @@ class V8AutoCheckTests(unittest.TestCase):
         self.assertEqual(r3["answers"]["wifi"],"yes")
         self.assertEqual(r3["answers"]["guest_wifi"],"yes")
     def test_auto_check_api_and_report_gate(self):
+        m.SESSION["unlocked"]=True
+        self.addCleanup(lambda: m.SESSION.update(unlocked=False,attempts=0,locked_until=0))
         srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         try:
@@ -730,9 +737,14 @@ class V81GuideTests(unittest.TestCase):
         for n in ["guideHtml","guidebox","Step-by-step guide",
                   "Copy commands","What goes in each field"]:
             self.assertIn(n,page)
-        self.assertEqual(m.main(["guides","identity"]),0)
-        self.assertEqual(m.main(["guides","bogus"]),2)
-        self.assertEqual(m.VERSION,"9.0.0")
+        self.assertEqual(m.main(["guides","identity"]),3)  # demo: secret code required
+        m.SESSION["unlocked"]=True
+        try:
+            self.assertEqual(m.main(["guides","identity"]),0)
+            self.assertEqual(m.main(["guides","bogus"]),2)
+        finally:
+            m.SESSION.update(unlocked=False,attempts=0,locked_until=0)
+        self.assertEqual(m.VERSION,"10.0.0")
 
 
 class V9ApplyReverseTests(unittest.TestCase):
@@ -795,3 +807,74 @@ class V9ApplyReverseTests(unittest.TestCase):
                   "Copy MikroTik setup script","Reverse all Apply changes",
                   "reverseAll()","applyButtons","entra.microsoft.com"]:
             self.assertIn(n,page)
+
+
+class V10SecretCodeTests(unittest.TestCase):
+    def setUp(self):
+        m.SESSION.update(unlocked=False,attempts=0,locked_until=0)
+    def tearDown(self):
+        m.SESSION.update(unlocked=False,attempts=0,locked_until=0)
+    def test_hash_verify_and_no_plaintext(self):
+        import hashlib
+        # known test code hashed with the module salt: verifies, wrong fails
+        orig=m._SECRET_HASH_HEX
+        m._SECRET_HASH_HEX=hashlib.pbkdf2_hmac(
+            "sha256",b"INFRIZO-TEST-CODE-0000",
+            bytes.fromhex(m._SECRET_SALT_HEX),m._SECRET_ITERATIONS).hex()
+        try:
+            self.assertTrue(m.verify_secret_code(" infrizo-test-code-0000 "))
+            self.assertFalse(m.verify_secret_code("INFRIZO-TEST-CODE-9999"))
+            self.assertFalse(m.verify_secret_code(""))
+            self.assertEqual(m.check_license("INFRIZO-TEST-CODE-0000")["edition"],
+                             "Full Enterprise")
+        finally:
+            m._SECRET_HASH_HEX=orig
+        src=pathlib.Path(m.__file__).read_text()
+        self.assertIn("_SECRET_HASH_HEX",src)
+        self.assertNotIn("INFRIZO-TEST-CODE",src)
+    def test_gate_page_demo_and_contact(self):
+        page=m.PAGE
+        for n in ["Do you have a secret code?","unlockCode()","startDemo()",
+                  "info@infrizo.com","Continue in Demo mode","full-only",
+                  "demo-only","local network check only","what your network is missing"]:
+            self.assertIn(n,page)
+    def test_demo_api_gate_and_unlock(self):
+        srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{srv.server_address[1]}"
+            mode=json.loads(urllib.request.urlopen(base+"/api/mode",timeout=5).read())
+            self.assertEqual(mode["mode"],"demo")
+            def post(path,obj):
+                req=urllib.request.Request(base+path,data=json.dumps(obj).encode(),
+                    headers={"Content-Type":"application/json"})
+                try:
+                    return 200,json.loads(urllib.request.urlopen(req,timeout=10).read())
+                except urllib.error.HTTPError as e:
+                    return e.code,json.loads(e.read())
+            code,j=post("/api/deep-audit",{"consent_owner":"x","targets":[]})
+            self.assertEqual(code,403); self.assertIn("info@infrizo.com",j["error"])
+            code,j=post("/api/unlock",{"code":"wrong"})
+            self.assertEqual(code,401); self.assertFalse(j["unlocked"])
+            code,j=post("/api/app-test",{})  # demo allowed
+            self.assertEqual(code,200); self.assertIn("results",j)
+            # demo report: enterprise evidence stripped, recommendations present
+            req=urllib.request.Request(base+"/api/report",
+                data=json.dumps({"devices":[],"answers":{},
+                    "deep_access":{"x":1},"sentinel_answers":{"a":"pass"}}).encode(),
+                headers={"Content-Type":"application/json"})
+            html=urllib.request.urlopen(req,timeout=15).read().decode()
+            self.assertIn("Demo mode",html)
+            self.assertIn("what your network is missing",html)
+            self.assertIn("info@infrizo.com",html)
+            self.assertNotIn("Enterprise modules (Sentinel",html)
+        finally: srv.shutdown()
+    def test_demo_report_recommendations(self):
+        rep=m.build_report([],{},extra={"mode":"demo","skip_app_test":True,
+            "deep_access":{"x":1},"sentinel_answers":{"a":"pass"}})
+        self.assertEqual(rep["mode"],"demo")
+        self.assertIsNone(rep["sentinel"]); self.assertIsNone(rep["deep_access"])
+        self.assertTrue(rep["recommendations"])
+        self.assertTrue(any("info@infrizo.com" in r for r in rep["recommendations"]))
+        pdf=m.report_pdf(rep)
+        self.assertIn(b"DEMO mode",pdf); self.assertIn(b"info@infrizo.com",pdf)
