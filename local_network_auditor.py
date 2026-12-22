@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v10.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v10.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,20 +17,37 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "10.0.0"
-# v10 secret-code gate. Only a salted PBKDF2 hash lives in the source —
-# the code itself is never in GitHub, the zip or any report. This is a
-# demo/full sales gate, not signed licensing: anyone who can edit the
-# source can remove it, so rotate the code (new hash) if it leaks.
+VERSION = "10.1.0"
+# v10.1 secret-code gate. Demo = the COMPLETE local-network audit
+# (MikroTik/router/firewall access, scan, live view, packet table,
+# OSINT, honeypot, app test, recommendations, full local report).
+# The secret code only adds the PREMIUM enterprise extra on top
+# (endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-check
+# collectors, SIEM syslog, the 28 enterprise modules). The code is
+# given free on request (email CONTACT_EMAIL) — it exists to show
+# there is more, and the audit service itself is what is sold.
+# Only a salted PBKDF2 hash lives in the source — the code itself is
+# never in GitHub, the zip or any report. This is a demo/premium
+# sales gate, not signed licensing: anyone who can edit the source
+# can remove it, so rotate the code (new hash) if it leaks.
 CONTACT_EMAIL = "info@infrizo.com"
 _SECRET_SALT_HEX = "7ba5458c2b0280bec9f9bf2a208fb7d6"
 _SECRET_HASH_HEX = "1d55bae846b7e339d8c000b91ce579a2125a849775ba873560b2f0bd222f83ea"
 _SECRET_ITERATIONS = 200000
 SESSION = {"unlocked": False, "attempts": 0, "locked_until": 0}
-FULL_ONLY_PATHS = ("/api/deep-audit","/api/login-check","/api/auto-check",
-  "/api/apply/","/api/honeypot/","/api/osint","/api/flow-collect",
-  "/api/netflow-collect","/api/syslog/","/api/ask","/api/install-paramiko",
+# Premium-only API paths. Everything local-network is Demo (free):
+# deep-audit/MikroTik access, login-check, apply/reverse, honeypot,
+# osint, flow/netflow packet capture, install-paramiko.
+PREMIUM_ONLY_PATHS = ("/api/auto-check","/api/syslog/","/api/ask",
   "/api/input-groups","/api/modules")
+FULL_ONLY_PATHS = PREMIUM_ONLY_PATHS  # back-compat alias
+DEMO_LOCAL_FEATURES = ("MikroTik/router/firewall deep access, subnet scan, "
+  "live view + NetWatch, packet table (flow/NetFlow), OSINT, honeypot, "
+  "app usage test, hop/worm risk, one-click Apply/Reverse, "
+  "recommendations and the full local-network report")
+PREMIUM_FEATURES = ("endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi "
+  "auto-check collectors, SIEM syslog listener and the 28 enterprise "
+  "modules with enterprise scoring")
 def verify_secret_code(code):
     code = str(code or "").strip().upper()
     if not code: return False
@@ -40,21 +57,29 @@ def verify_secret_code(code):
 def mode_info():
     full = bool(SESSION.get("unlocked"))
     return {"mode": "full" if full else "demo", "unlocked": full,
-      "edition": "Full Enterprise" if full else "Demo",
+      "edition": "Premium Enterprise" if full else "Demo",
       "contact": CONTACT_EMAIL,
-      "note": ("Full Enterprise unlocked." if full else
-        "Demo mode: local network check + recommendations only. "
-        "For the secret code (full enterprise audit) email " + CONTACT_EMAIL)}
-def require_full_cli(code=""):
-    """CLI gate: session already unlocked, --secret-code, or env var."""
+      "demo_includes": DEMO_LOCAL_FEATURES,
+      "premium_adds": PREMIUM_FEATURES,
+      "note": ("Premium Enterprise unlocked (complete local-network "
+               "audit + premium enterprise extra)." if full else
+        "Demo mode: the complete local-network audit is included — "
+        + DEMO_LOCAL_FEATURES + ". The secret code only adds the "
+        "premium enterprise extra (" + PREMIUM_FEATURES + ") and is "
+        "free on request — email " + CONTACT_EMAIL)}
+def require_premium_cli(code=""):
+    """CLI gate for premium-only commands: session already unlocked,
+    --secret-code, or env var. All local-network commands are Demo."""
     if SESSION.get("unlocked"): return True
     if verify_secret_code(code or os.environ.get("LNA_SECRET_CODE","")):
         SESSION["unlocked"] = True; return True
-    print("Secret code required for the full enterprise audit.")
-    print("Demo mode (local network check + recommendations) needs no code:")
+    print("Secret code required for this premium enterprise extra.")
+    print("Demo mode already includes the complete local-network audit")
+    print("(MikroTik access, scan, live view, packets, report) — no code:")
     print("  python local_network_auditor.py serve --authorized")
-    print(f"For the secret code, email {CONTACT_EMAIL}")
+    print(f"The secret code is free on request — email {CONTACT_EMAIL}")
     return False
+require_full_cli = require_premium_cli  # back-compat alias
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -1041,16 +1066,20 @@ def endpoint_protection_local():
             "note": "This machine only. Verify 100% fleet coverage via EDR console/MDM."}
 
 def check_license(key=None):
-    """v10: correct secret code = Full Enterprise, otherwise Demo.
-    The code is verified against a salted hash — never stored."""
+    """v10.1: Demo = complete local-network audit; correct secret code
+    adds the premium enterprise extra. The code is verified against a
+    salted hash — never stored, and is free on request."""
     if SESSION.get("unlocked") or verify_secret_code(
             key or os.environ.get("LNA_SECRET_CODE","")):
-        return {"edition":"Full Enterprise","licensed":True,"mode":"full",
-                "note":"Full Enterprise unlocked with secret code."}
+        return {"edition":"Premium Enterprise","licensed":True,"mode":"full",
+                "note":"Premium Enterprise unlocked with secret code "
+                       "(complete local-network audit + premium extra)."}
     return {"edition":"Demo","licensed":False,"mode":"demo",
-            "note":("Demo mode: local network check + recommendations only. "
-                    "For the secret code (full enterprise audit) email "
-                    + CONTACT_EMAIL + ".")}
+            "note":("Demo mode: complete local-network audit included ("
+                    + DEMO_LOCAL_FEATURES + "). The secret code only "
+                    "adds the premium enterprise extra ("
+                    + PREMIUM_FEATURES + ") and is free on request — "
+                    "email " + CONTACT_EMAIL + ".")}
 
 
 
@@ -1133,31 +1162,33 @@ def demo_recommendations(devices, answers, missing=None):
         recs.append(x.get("finding",""))
     for m in missing:
         recs.append(f"You do not have / have not verified: {m['title']} — {m['fix']}")
-    recs.append("Full enterprise audit (MikroTik/firewall deep login, "
-      "endpoint/AD/M365/CCTV/NAS/Wi-Fi auto-checks, packet table, OSINT, "
-      "honeypot, SIEM and the 28 enterprise modules) needs the secret "
-      f"code — email {CONTACT_EMAIL} to get it.")
+    recs.append("This demo already covered your complete local network "
+      "(MikroTik/router access, scan, live view, packets, report). "
+      "There is more: the premium enterprise extra (" + PREMIUM_FEATURES
+      + ") unlocks with a secret code — it is free on request, email "
+      + CONTACT_EMAIL + " to get it. Infrizo can also run the full "
+      "audit service for you.")
     return [r for r in recs if r]
 
 def build_report(devices, answers, extra=None):
     extra = dict(extra or {})
     lic = check_license(extra.get("secret_code") or extra.get("license_key"))
-    # Explicit mode wins (the web handler always passes it). Direct
-    # library callers who already collected enterprise evidence are
-    # treated as full; a bare local check is demo.
-    enterprise = any(extra.get(k) for k in
-        ("auto_checks","deep_access","login_checks","osint","honeypot",
-         "sentinel_answers","flow_analysis","flows"))
+    # Explicit mode wins (the web handler always passes it). Local
+    # evidence (deep_access/login_checks/osint/honeypot/flow) is Demo;
+    # only premium evidence (auto_checks/sentinel_answers) implies full
+    # for direct library callers.
+    enterprise = any(extra.get(k) for k in ("auto_checks","sentinel_answers"))
     mode = extra.get("mode") or ("full" if enterprise else lic["mode"])
     if mode == "full" and lic["mode"] != "full":
-        lic = {"edition":"Full Enterprise","licensed":True,"mode":"full",
-               "note":"Full Enterprise audit."}
+        lic = {"edition":"Premium Enterprise","licensed":True,"mode":"full",
+               "note":"Premium Enterprise audit."}
     if mode != "full":
         mode = "demo"
-        # Demo = local network check only: enterprise evidence is dropped
-        # even if a caller sends it, so the gate cannot be bypassed by API.
-        for k in ("auto_checks","deep_access","login_checks","osint",
-                  "honeypot","sentinel_answers","flow_analysis","flows"):
+        # Demo keeps ALL local-network evidence (MikroTik deep access,
+        # login checks, OSINT, honeypot, packet/flow analysis) in the
+        # report. Only premium enterprise evidence is dropped, even if
+        # a caller sends it, so the gate cannot be bypassed by API.
+        for k in ("auto_checks","sentinel_answers"):
             extra.pop(k, None)
     auto = extra.get("auto_checks") or {}
     if auto:
@@ -1290,11 +1321,16 @@ def report_html(rep):
     demo_block = ""
     if rep.get("mode") == "demo":
         demo_block = ("<h2>Demo mode — recommendations: what your network is missing</h2>"
-          "<p>This demo checked your <b>local network only</b>. The items below are "
-          "missing or not verified on your network — you need these:</p><ul>"
+          "<p>This demo is the <b>complete local-network audit</b> (MikroTik/router "
+          "access, scan, live view, packet table, app test — all in this report). "
+          "The items below are missing or not verified on your network — "
+          "you need these:</p><ul>"
           + "".join(f"<li>{html.escape(str(r))}</li>" for r in rep.get("recommendations",[]))
-          + f"</ul><p><b>Want the full enterprise audit?</b> Email "
-            f"<a href='mailto:{CONTACT_EMAIL}'>{CONTACT_EMAIL}</a> for the secret code.</p>")
+          + f"</ul><p><b>There is more:</b> the premium enterprise extra "
+            f"(endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, SIEM, "
+            f"28 enterprise modules) unlocks with a secret code — "
+            f"<b>free on request</b>, email "
+            f"<a href='mailto:{CONTACT_EMAIL}'>{CONTACT_EMAIL}</a>.</p>")
     return f"""<!doctype html><html><head><meta charset=utf-8>
 <title>Infrizo Local Network Audit — {rep['score_percent']}% ({rep['grade']})</title>
 <style>body{{font-family:system-ui;margin:2rem;color:#0f172a;max-width:1000px}}
@@ -1354,7 +1390,7 @@ def report_pdf(rep):
              f"Version {rep['version']}  {rep.get('license',{}).get('edition','Community')} edition",
              f"Generated {rep['generated']}",
              f"Score {rep['score_percent']}%  Grade {rep['grade']}",
-             ] + ([f"DEMO mode - local network check only. Full enterprise audit: email {CONTACT_EMAIL}",
+             ] + ([f"DEMO mode - complete local-network audit. Premium enterprise extra: secret code free on request, email {CONTACT_EMAIL}",
                    "Recommendations - what your network is missing:"]
                   + [" - " + str(r) for r in rep.get("recommendations",[])] + [""]
                   if rep.get("mode") == "demo" else []) + [
@@ -2343,26 +2379,24 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <section class="card gate" id=gate>
 <div class=big>🔐</div>
 <h2>Do you have a secret code?</h2>
-<p class=mut>The <b>secret code</b> unlocks the <b>full enterprise audit</b> — MikroTik/firewall deep login, endpoint / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, packet table, OSINT, honeypot, SIEM and all 28 enterprise modules.</p>
-<p class=mut>No code? Continue in <b>Demo mode</b> — a local network check only (scan, live view, app test) with recommendations for what your network is missing.</p>
+<p class=mut><b>Demo already includes your complete local network</b> — MikroTik/router/firewall access, subnet scan, live view + NetWatch, packet table, OSINT, honeypot, app usage test, hop/worm risk, one-click Apply/Reverse, recommendations and the full local-network report.</p>
+<p class=mut>The <b>secret code</b> only adds the <b>premium enterprise extra</b> on top — endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, SIEM syslog and all 28 enterprise modules. It is <b>free on request</b> — it simply shows there is more.</p>
 <p><input id=secretcode placeholder="INFRIZO-XXXX-XXXX-XXXX" autocomplete=off></p>
-<p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=unlockCode()>🔓 Unlock full enterprise</button>
-<button class=ghost onclick=startDemo()>Continue in Demo mode →</button></p>
+<p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=unlockCode()>🔓 Unlock premium extra</button>
+<button class=ghost onclick=startDemo()>Continue in Demo (complete local network) →</button></p>
 <div id=gateout></div>
-<p class=mut>For the secret code, email <a href="mailto:info@infrizo.com?subject=Local%20Network%20Auditor%20secret%20code">info@infrizo.com</a></p>
+<p class=mut>Secret code is <b>free on request</b> — email <a href="mailto:info@infrizo.com?subject=Local%20Network%20Auditor%20secret%20code">info@infrizo.com</a></p>
 </section>
 <div id=wizard style="display:none">
 <nav class=stepper id=stepper aria-label="Audit steps"></nav>
 <div class=wtrack><div class=wfill id=wfill></div></div>
 <div class=wstep id=step1>
 <section class="card demo-only">
-<h2>STEP 1 — Demo: local network check</h2>
-<p>You are in <b>Demo mode</b>. This demo checks your <b>local network only</b>: scan every device, live view, app usage test, hop/worm risk — then a report with <b>recommendations for what your network is missing</b> (firewall, VLAN, endpoint protection, backup and more).</p>
-<p>Locked in demo: MikroTik/firewall deep login, endpoint / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, packet table, OSINT, honeypot, SIEM, one-click Apply and the 28 enterprise modules.</p>
-<p><b>Want the full enterprise audit?</b> Email <a href="mailto:info@infrizo.com?subject=Local%20Network%20Auditor%20secret%20code">info@infrizo.com</a> for the secret code, then restart and enter it.</p>
+<h2 style="margin-top:0">Demo — complete local-network audit</h2>
+<p>Everything local is included in Demo: <b>MikroTik/router/firewall access below</b>, scan, live view, packet table, OSINT, honeypot, app test, Apply/Reverse and the full report with <b>recommendations for what your network is missing</b>. Only the premium enterprise extra (endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, SIEM, 28 enterprise modules) needs the secret code — <b>free on request</b> from <a href="mailto:info@infrizo.com?subject=Local%20Network%20Auditor%20secret%20code">info@infrizo.com</a>.</p>
 </section>
-<section class="card full-only">
-<h2>STEP 1 — Full network access (god-level authorized audit)</h2><p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
+<section class=card>
+<h2>STEP 1 — Network access (MikroTik / router / firewall, authorized audit)</h2><p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
 <label><input type=checkbox id=dconsent> I own / am authorized to audit this network</label>
 <label>Owner/company <input id=downer placeholder="owner name"></label>
 <table><tr><th>Device</th><th>IP</th><th>Username</th><th>Password / API token</th></tr>
@@ -2406,7 +2440,7 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <button class=ghost onclick="applyDownload('linux-ssh')">⬇ Linux SSH script</button></p>
 <div id=applyout></div></div>
 <button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
-<div class=wnav><span></span><span><button class="ghost full-only" onclick="goStep(2,true)">Skip access (scan only)</button>
+<div class=wnav><span></span><span><button class=ghost onclick="goStep(2,true)">Skip access (scan only)</button>
 <button class=next onclick=step1next()>Continue to scan →</button></span></div></div>
 <div class=wstep id=step2>
 <section class=card><h2 style="margin-top:0">STEP 2 — Scan network</h2>
@@ -2425,7 +2459,7 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <label><input type=checkbox id=liveauto checked onchange=liveTimer()> auto-refresh 10s</label>
 <div id=liveview><p class=mut>Run <b>1. Scan network</b> above — the live view and NetWatch appear here automatically.</p></div>
 <h3>NetWatch events (up / down)</h3><div id=netwatchout><p class=mut>No NetWatch checks yet.</p></div></section>
-<section class="card full-only"><h2 style="margin-top:0">Packet table — Wireshark-style (header metadata only)</h2>
+<section class=card><h2 style="margin-top:0">Packet table — Wireshark-style (header metadata only)</h2>
 <p class=mut>Every packet/flow header: time, source, destination, protocol, port, length, app/info. <b>Payload, message and call content are never read or stored.</b> Byte-accurate with tshark/Wireshark installed, MikroTik conntrack/NetFlow from STEP 1, or netstat snapshots as fallback.</p>
 <label><input type=checkbox id=consent> Network owner authorized this audit</label>
 <label>Owner name <input id=owner placeholder="owner / company"></label>
@@ -2435,14 +2469,14 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <label>Filter <input id=pktfilter placeholder="ip / app / port / proto" oninput=renderPackets()></label>
 <div id=pktout><p class=mut>No packets yet — capture above, run STEP 1 deep audit, or load the demo.</p></div>
 <div id=flowout></div></section>
-<section class="card full-only"><h2 style="margin-top:0">OSINT enrichment</h2>
+<section class=card><h2 style="margin-top:0">OSINT enrichment</h2>
 <p class=mut>Reverse DNS for any IP/host. ASN / organisation / country lookup is <b>opt-in</b> — only the public IP is sent to ipapi.co; private LAN IPs are never sent.</p>
 <label>Targets <input id=osinttargets size=42 placeholder="8.8.8.8, web.whatsapp.com"></label>
 <label><input type=checkbox id=osintonline> online ASN/org lookup</label>
 <button onclick=osint()>Enrich</button>
 <button class=ghost onclick=osintFromPackets()>Use packet destinations</button>
 <div id=osintout></div></section>
-<section class="card full-only"><h2 style="margin-top:0">Honeypot — decoy ports on this PC</h2>
+<section class=card><h2 style="margin-top:0">Honeypot — decoy ports on this PC</h2>
 <p class=mut>Opens decoy SSH/Telnet/HTTP/RDP-like ports on <b>this audit PC</b>. Anything connecting is scanning, worming or misconfigured — you get an alert with source IP/time. Visitor input is never read or stored. Allow the ports in the PC firewall so LAN devices can reach them.</p>
 <label><input type=checkbox id=hpconsent> I authorize a honeypot on this PC</label>
 <label>Owner <input id=hpowner placeholder="owner / company"></label>
@@ -2454,26 +2488,26 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <section class=card><h2 style="margin-top:0">STEP 3b — App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
 <button onclick=apptest()>Test apps</button><div id=appout></div></section>
 <div class=wnav><button class=ghost onclick=goStep(2)>← Back: scan</button>
-<button class=next onclick=goStep(4)>Continue: inputs + auto-check →</button></div></div>
+<button class=next onclick=goStep(4)>Continue: questions →</button></div></div>
 <div class=wstep id=step4>
 <section class="card demo-only">
-<h2 style="margin-top:0">STEP 4 — Recommendations</h2>
-<p class=mut>Demo mode asks no enterprise inputs. Your report (next step) lists <b>what is missing on your network and what you need to add</b> — based on the scan, hop/worm risk and protocol findings.</p>
-<p>Full auto-checks (every PC's antivirus, AD/M365 MFA, CCTV firmware, NAS backup, Wi-Fi, SIEM logs) need the secret code — email <a href="mailto:info@infrizo.com">info@infrizo.com</a>.</p>
+<h2 style="margin-top:0">STEP 4 — Questions + recommendations</h2>
+<p class=mut>Answer the local-network questions below (one at a time) — skipped items stay <b>NOT VERIFIED</b>. Your report (next step) then lists <b>recommendations: what is missing on your network and what you need to add</b> — based on MikroTik access, the scan, live/packet data, hop/worm risk and protocol findings.</p>
+<p>Premium extra (endpoint-fleet antivirus, AD/M365 MFA, CCTV firmware, NAS backup, Wi-Fi, SIEM logs, 28 enterprise modules) needs the secret code — <b>free on request</b>, email <a href="mailto:info@infrizo.com">info@infrizo.com</a>.</p>
 </section>
-<section class="card full-only"><h2 style="margin-top:0">STEP 4 — Inputs for auto-check (all items)</h2>
+<section class="card full-only"><h2 style="margin-top:0">STEP 4 — Premium inputs for auto-check (enterprise extra)</h2>
 <p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Each group has a <b>⚡ Apply button</b> (setup runs itself / ready script) and a <b>📘 step-by-step guide in simple English</b> — how to create the M365 app registration/API key, AD bind user, enable WinRM, CCTV/NAS/Wi-Fi login and syslog, which value goes in which field, and how to remove the access after. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
 <div id=gatebar></div>
 <div id=inputgroups></div>
 <p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);padding:.75rem 1.4rem" onclick=runAutoChecks()>▶ Run auto-checks with these inputs</button>
 <button class=ghost onclick=skipAllGroups()>Skip all groups (NOT VERIFIED)</button></p>
 <div id=autoout></div></section>
-<section class="card full-only"><h2 style="margin-top:0">STEP 4b — Remaining questions, one at a time</h2>
-<p class=mut>Only what auto-check could not verify. Answer one by one — tap an answer and the next question slides in. Skipped = NOT VERIFIED.</p>
+<section class=card><h2 style="margin-top:0">STEP 4b — Questions, one at a time</h2>
+<p class=mut>Things that cannot be scanned<span class=full-only>, plus whatever premium auto-check could not verify</span>. Answer one by one — tap an answer and the next question slides in. Skipped = NOT VERIFIED.</p>
 <div id=qone></div>
 <details><summary>All questions at once (advanced)</summary>
 <h3>Things that cannot be scanned</h3><div id=quiz></div>
-<h3>Enterprise modules (Sentinel 2027) — 28 modules</h3><div id=modules></div></details></section>
+<div class=full-only><h3>Enterprise modules (Sentinel 2027) — 28 modules (premium)</h3><div id=modules></div></div></details></section>
 <div class=wnav><button class=ghost onclick=goStep(3)>← Back: live</button>
 <button class=next onclick=goStep(5)>Continue: report →</button></div></div>
 <div class=wstep id=step5>
@@ -2483,7 +2517,7 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 
 <button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=report()>📄 Build final report</button>
 <div class=bar><div class=fill id=rfill></div></div><p id=rmsg></p><div id=out></div></section>
-<section class="card full-only"><h2 style="margin-top:0">↩ Reverse / Undo — put everything back</h2>
+<section class=card><h2 style="margin-top:0">↩ Reverse / Undo — put everything back</h2>
 <p class=mut>One click reverses every Apply change: <b>this PC</b> WinRM off + audit firewall rules removed, honeypot/syslog listeners stopped, <b>MikroTik</b> Traffic Flow off + www-ssl/api-ssl disabled (uses the STEP 1 login if filled; WinBox/SSH stay working). Endpoint PCs get a one-click undo script. A log of every Apply/Reverse action is shown.</p>
 <button onclick=reverseAll() style="background:#b00020">↩ Reverse all Apply changes</button>
 <div id=reverseout></div></section>
@@ -2500,10 +2534,10 @@ async function unlockCode(){
   const r=await fetch('/api/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
   const j=await r.json();
   if(r.ok&&j.unlocked){MODE='full';document.body.classList.remove('demo');
-   document.getElementById('modebadge').textContent='Full Enterprise';
+   document.getElementById('modebadge').textContent='Premium Enterprise';
    document.getElementById('gate').style.display='none';
-   document.getElementById('wizard').style.display='';renderStepper();goStep(1,true);}
-  else out.innerHTML='<div class=alert>❌ '+(j.error||'Wrong secret code.')+'<br>For the secret code, email <a href="mailto:info@infrizo.com">info@infrizo.com</a> — or continue in Demo mode.</div>';
+   document.getElementById('wizard').style.display='';renderStepper();renderGate();goStep(1,true);}
+  else out.innerHTML='<div class=alert>❌ '+(j.error||'Wrong secret code.')+'<br>The secret code is free on request — email <a href="mailto:info@infrizo.com">info@infrizo.com</a> — or continue in Demo (complete local network).</div>';
  }catch(e){out.innerHTML='<div class=alert>Could not reach the auditor server.</div>';}
 }
 function startDemo(){
@@ -2515,7 +2549,7 @@ function startDemo(){
 document.getElementById('secretcode').addEventListener('keydown',e=>{if(e.key==='Enter')unlockCode();});
 fetch('/api/mode').then(r=>r.json()).then(j=>{if(j.unlocked){MODE='full';
  document.body.classList.remove('demo');
- document.getElementById('modebadge').textContent='Full Enterprise';
+ document.getElementById('modebadge').textContent='Premium Enterprise';
  document.getElementById('gate').style.display='none';
  document.getElementById('wizard').style.display='';renderStepper();}}).catch(()=>{});
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2533,8 +2567,8 @@ document.getElementById('modules').innerHTML=MODULES.map(m=>
 function sentinelAnswers(){const o={};MODULES.forEach(m=>m.checks.forEach(c=>{
  const v=document.getElementById('m_'+m.id+'.'+c.key).value;
  if(v!=='not_verified')o[m.id+'.'+c.key]=v;}));return o;}
-const WSTEPS_FULL=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Inputs + auto-check','5 · Report'];
-const WSTEPS_DEMO=['1 · Demo check','2 · Scan','3 · Live view','4 · Recommendations','5 · Report'];
+const WSTEPS_FULL=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Premium inputs + questions','5 · Report'];
+const WSTEPS_DEMO=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Questions + recommendations','5 · Report'];
 let curStep=1;const doneSteps=new Set();
 function renderStepper(){
  document.getElementById('stepper').innerHTML=(MODE==='full'?WSTEPS_FULL:WSTEPS_DEMO).map((t,i)=>{
@@ -2552,7 +2586,6 @@ function goStep(n,force){
  if(n===4)renderQuestion();
 }
 function step1next(){
- if(MODE!=='full'){doneSteps.add(1);goStep(2);return;}
  if(!document.getElementById('dconsent').checked||!document.getElementById('downer').value){
   alert('Tick consent + owner/company first — or use “Skip access (scan only)”.');return;}
  doneSteps.add(1);goStep(2);
@@ -2568,7 +2601,9 @@ let qi=0;const qAnswered=new Set();
 function qVal(q){const el=document.getElementById(q.sel);return el?el.value:'';}
 function activeQuestions(){
  const auto=window._autoQ||new Set();
- return QUESTIONS.filter(q=>!auto.has(q.sel));
+ /* Demo asks only the local-network questions; the 28-module
+    enterprise questions are premium extra. */
+ return QUESTIONS.filter(q=>!auto.has(q.sel)&&(MODE==='full'||q.sel.startsWith('q_')));
 }
 function renderQuestion(){
  const box=document.getElementById('qone');if(!box)return;
@@ -2670,6 +2705,8 @@ function clearSecrets(){
   if(f.secret)document.getElementById('in_'+g.id+'_'+f.key).value='';}));
 }
 function renderGate(){
+ if(MODE!=='full'){const rg=document.getElementById('reportgate');
+  if(rg)rg.innerHTML='<p>✅ Demo report ready to build — complete local-network report with recommendations.</p>';return;}
  const total=INPUT_GROUPS.length,done=window._autoDone.size;
  const html=`<div class=qbar><div class=qfill style="width:${total?Math.round(100*done/total):100}%"></div></div>
  <p class=mut>Auto-check gate: <b>${done}/${total}</b> input groups checked or explicitly skipped. Report unlocks when all groups are decided.</p>`;
@@ -2888,7 +2925,7 @@ async function report(){
   goStep(4,true);return;}}
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
  const fill=document.getElementById('rfill'),msg=document.getElementById('rmsg');
- fill.style.width='30%';msg.textContent=MODE==='full'?'30% — scoring 28 enterprise modules…':'30% — building demo recommendations…';
+ fill.style.width='30%';msg.textContent=MODE==='full'?'30% — scoring 28 enterprise modules…':'30% — building local-network report + recommendations…';
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null,netwatch:window._netwatch||null,osint:window._osint||null,honeypot:window._honeypot||null,live_view:window._live||null,auto_checks:window._auto||null,require_gate:MODE==='full'})});
  fill.style.width='100%';msg.textContent='100% — report ready ✓';
@@ -2906,19 +2943,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
     def _json(self):
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
-    def _full_guard(self):
+    def _premium_guard(self):
         if SESSION.get("unlocked"): return False
         self._send(json.dumps({"ok":False,"mode":"demo",
-          "error":"Secret code required for the full enterprise audit. "
-                  "Demo mode is local network check + recommendations only. "
-                  f"For the secret code, email {CONTACT_EMAIL}",
+          "error":"Secret code required for this premium enterprise extra. "
+                  "Demo already includes the complete local-network audit "
+                  "(MikroTik access, scan, live view, packets, report). "
+                  f"The secret code is free on request — email {CONTACT_EMAIL}",
           "contact":CONTACT_EMAIL}), code=403)
         return True
+    _full_guard = _premium_guard  # back-compat alias
     def do_GET(self):
         if self.path == "/api/mode":
             self._send(json.dumps(mode_info()))
-        elif self.path.startswith(FULL_ONLY_PATHS) and not SESSION.get("unlocked"):
-            self._full_guard()
+        elif self.path.startswith(PREMIUM_ONLY_PATHS) and not SESSION.get("unlocked"):
+            self._premium_guard()
         elif self.path == "/":
             ip = local_ip(); cidr = ip.rsplit(".",1)[0] + ".0/24"
             page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
@@ -2968,7 +3007,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = None
                 return self._send(json.dumps({"ok":False,"unlocked":False,
                   "error":"Wrong secret code."}), code=401)
-            if self.path.startswith(FULL_ONLY_PATHS) and self._full_guard():
+            if self.path.startswith(PREMIUM_ONLY_PATHS) and self._premium_guard():
                 return
             if self.path == "/api/scan":
                 cidr = str(body.get("cidr","")).strip()
@@ -3102,7 +3141,7 @@ def main(argv=None):
             help="confirm this is your network / you have written permission")
         p.add_argument("--cidr", default="")
         p.add_argument("--secret-code", default="",
-            help="secret code for full enterprise (or env LNA_SECRET_CODE); without it: demo")
+            help="secret code for premium enterprise extra (or env LNA_SECRET_CODE); without it: demo = complete local-network audit")
         if name == "serve":
             p.add_argument("--bind", default="127.0.0.1"); p.add_argument("--port", type=int, default=8765)
         if name == "audit":
@@ -3113,60 +3152,74 @@ def main(argv=None):
             p.add_argument("--license-key", default="", help="alias of --secret-code"); p.add_argument("--no-app-test", action="store_true", help="skip auto app usage test")
     pm = sub.add_parser("mikrotik-check", help="partial MikroTik audit, REST optional")
     pm.add_argument("--authorized", action="store_true")
-    pm.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pm.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pm.add_argument("--ip", required=True); pm.add_argument("--username", default="")
     pf = sub.add_parser("flow-collect", help="header-only flow metadata (consent required)")
     pf.add_argument("--authorized", action="store_true"); pf.add_argument("--consent-owner", required=True)
-    pf.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pf.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pf.add_argument("--duration", type=int, default=15); pf.add_argument("--json", default="")
     pfa = sub.add_parser("flow-analyze", help="analyze flows JSON/CSV metadata")
     pfa.add_argument("file")
-    pfa.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pfa.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pdeep = sub.add_parser("deep-audit", help="full-access read-only deep audit (MikroTik/FortiGate/pfSense/UniFi/endpoint)")
     pdeep.add_argument("--authorized",action="store_true"); pdeep.add_argument("--consent-owner",required=True)
-    pdeep.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pdeep.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pdeep.add_argument("--kind",default="mikrotik"); pdeep.add_argument("--ip",required=True)
     pdeep.add_argument("--username",default=""); pdeep.add_argument("--netflow-port",type=int,default=0)
     pdeep.add_argument("--netflow-seconds",type=int,default=15); pdeep.add_argument("--json",default="")
     pnf = sub.add_parser("netflow-collect", help="NetFlow/IPFIX metadata collector")
     pnf.add_argument("--authorized",action="store_true"); pnf.add_argument("--consent-owner",required=True)
-    pnf.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pnf.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pnf.add_argument("--port",type=int,default=2055); pnf.add_argument("--duration",type=int,default=15)
     pmod = sub.add_parser("modules", help="list the 28 enterprise modules")
-    pmod.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pmod.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pask = sub.add_parser("ask", help="AI analyst Bangla/English Q&A (demo data)")
     pask.add_argument("question")
-    pask.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pask.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
     pnw = sub.add_parser("netwatch", help="NetWatch up/down monitor for a private subnet")
     pnw.add_argument("--authorized",action="store_true"); pnw.add_argument("--cidr",default="")
     pnw.add_argument("--interval",type=int,default=10); pnw.add_argument("--checks",type=int,default=3)
     pos = sub.add_parser("osint", help="reverse DNS + optional ASN/org enrichment")
     pos.add_argument("targets",nargs="+");
-    pos.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pos.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pos.add_argument("--online",action="store_true",
         help="send public IPs to ipapi.co for ASN/org/country")
     php = sub.add_parser("honeypot", help="decoy-port honeypot on this PC (consent required)")
     php.add_argument("--authorized",action="store_true"); php.add_argument("--consent-owner",required=True)
-    php.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    php.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     php.add_argument("--ports",default="2222,2323,8081,33890"); php.add_argument("--duration",type=int,default=60)
     pin = sub.add_parser("inputs", help="list inputs the wizard asks for auto-check (v8)")
-    pin.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pin.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     pg = sub.add_parser("guides", help="step-by-step preparation guides (simple English) for every input group")
     pg.add_argument("group", nargs="?", default="", help="mikrotik/endpoint/identity/siem/cctv/backup/wifi (blank = all)")
-    pg.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    pg.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     psy = sub.add_parser("syslog", help="SIEM syslog listener on this PC (metadata only)")
     psy.add_argument("--authorized",action="store_true"); psy.add_argument("--consent-owner",required=True)
-    psy.add_argument("--secret-code", default="", help="full enterprise secret code (or env LNA_SECRET_CODE)")
+    psy.add_argument("--secret-code", default="", help="premium enterprise secret code, free on request (or env LNA_SECRET_CODE)")
     psy.add_argument("--port",type=int,default=5514); psy.add_argument("--duration",type=int,default=60)
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
-    if a.cmd in ("guides","inputs","syslog","osint","honeypot","flow-collect",
-                 "flow-analyze","deep-audit","netflow-collect","modules",
-                 "ask","mikrotik-check"):
-        if not require_full_cli(getattr(a,"secret_code","")):
+    # Demo (no code) = every local-network command: mikrotik-check,
+    # deep-audit, flow-collect/analyze, netflow-collect, osint,
+    # honeypot, netwatch, app-test, discover, audit, serve, demo and
+    # the MikroTik guide. Premium extra only: inputs, syslog (SIEM),
+    # modules, ask, and the enterprise input-group guides.
+    if a.cmd in ("inputs","syslog","modules","ask"):
+        if not require_premium_cli(getattr(a,"secret_code","")):
+            return 3
+    if a.cmd == "guides" and a.group and a.group != "mikrotik":
+        if not require_premium_cli(getattr(a,"secret_code","")):
             return 3
     if a.cmd == "guides":
+        if not a.group and not (SESSION.get("unlocked") or verify_secret_code(
+                getattr(a,"secret_code","") or os.environ.get("LNA_SECRET_CODE",""))):
+            # Demo: MikroTik (local-network) guide + premium note.
+            print(guide_text("mikrotik")); print()
+            print("Premium enterprise guides (endpoint/identity/siem/cctv/"
+                  "backup/wifi) unlock with the secret code — free on "
+                  f"request, email {CONTACT_EMAIL}.")
+            return 0
         ids = [a.group] if a.group else list(GUIDE_ORDER)
         for gid in ids:
             text = guide_text(gid)
@@ -3280,8 +3333,9 @@ def main(argv=None):
         if a.bind not in ("127.0.0.1","localhost"):
             print("WARNING: binding beyond localhost exposes the login form on your LAN.")
         print(f"Open http://{a.bind}:{a.port}/  (Ctrl+C to stop)")
-        print("Mode:", "Full Enterprise (secret code accepted)" if SESSION["unlocked"]
-              else f"Demo — the page asks 'Do you have a secret code?' (email {CONTACT_EMAIL} for one)")
+        print("Mode:", "Premium Enterprise (secret code accepted)" if SESSION["unlocked"]
+              else "Demo — complete local-network audit included; the page asks "
+                   f"'Do you have a secret code?' for the premium extra (free on request, email {CONTACT_EMAIL})")
         ThreadingHTTPServer((a.bind, a.port), Handler).serve_forever()
     elif a.cmd == "discover":
         devices = discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
@@ -3298,7 +3352,7 @@ def main(argv=None):
               f"worm risk {rep['worm_propagation']['risk_score']}/100, "
               f"edition {rep['license']['edition']}")
         if rep.get("mode") == "demo":
-            print("\nDEMO mode — recommendations, what your network is missing:")
+            print("\nDEMO mode (complete local-network audit) — recommendations, what your network is missing:")
             for r in rep.get("recommendations",[]): print(" -", r)
         print(f"\nScore {rep['score_percent']}% grade {rep['grade']}, "
               f"{len(devices)} devices, {len(rep['missing_controls'])} missing controls")

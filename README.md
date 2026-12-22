@@ -1,4 +1,4 @@
-# Local Network Auditor v10.0 — by Infrizo IT Solutions
+# Local Network Auditor v10.1 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -9,27 +9,37 @@ Authorized, defensive audit of **your own** network, aligned with
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
 
-## v10.0 — secret code: Demo vs Full Enterprise
+## v10.1 — Demo = complete local network, secret code = premium extra
 
-The page now starts by asking **"Do you have a secret code?"**
+The page starts by asking **"Do you have a secret code?"**
 
-- **No code → Demo mode:** local network check only — subnet scan, live
-  view/NetWatch, app usage test, hop/worm risk, protocol findings — and
-  a report with **recommendations for what your network is missing**
-  (no firewall/VLAN/endpoint protection/backup … and what to add).
-- **Secret code → Full Enterprise:** everything — MikroTik/firewall
-  deep login, endpoint/AD/M365/CCTV/NAS/Wi-Fi auto-checks, packet
-  table, OSINT, honeypot, SIEM, one-click Apply/Reverse and the 28
-  enterprise modules.
+- **No code → Demo mode: the complete local-network audit.** MikroTik /
+  router / firewall deep access (REST/API/SSH, Torch, conntrack,
+  NetFlow all-device traffic), subnet scan, live view + NetWatch,
+  Wireshark-style packet table, OSINT, honeypot, app usage test,
+  hop/worm risk, protocol findings, one-click Apply/Reverse,
+  local-network questions — and the full report with
+  **recommendations for what your network is missing** (no
+  firewall/VLAN/endpoint protection/backup … and what to add).
+  Everything a local network needs is in Demo.
+- **Secret code → Premium Enterprise extra** on top of all that:
+  endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-check
+  collectors, SIEM syslog listener and the 28 enterprise modules
+  with enterprise scoring. The code simply shows there is more.
 
-**For the secret code, email info@infrizo.com.** Only a salted PBKDF2
+**The secret code is free on request — email info@infrizo.com.**
+Infrizo sells the audit *service*, not the code. Only a salted PBKDF2
 hash of the code is in the source — the code itself is not in GitHub,
-the zip or any report. The gate is enforced server-side (demo API calls
-to enterprise endpoints get HTTP 403; wrong codes are rate-limited),
-and on the CLI: `serve/audit --secret-code CODE` (or env
-`LNA_SECRET_CODE`); enterprise subcommands refuse without it. Honest
-limit: this is a demo/full sales gate, not signed licensing — anyone
-who can edit the source can remove it, so rotate the code if it leaks.
+the zip or any report. The premium gate is enforced server-side
+(demo API calls to premium endpoints get HTTP 403; wrong codes are
+rate-limited), and on the CLI: `serve/audit --secret-code CODE` (or
+env `LNA_SECRET_CODE`); premium subcommands (`inputs`, `syslog`,
+`modules`, `ask`, enterprise guides) refuse without it, while every
+local-network subcommand (`mikrotik-check`, `deep-audit`,
+`flow-collect`, `netflow-collect`, `osint`, `honeypot`, …) runs in
+Demo with no code. Honest limit: this is a demo/premium sales gate,
+not signed licensing — anyone who can edit the source can remove it,
+so rotate the code if it leaks.
 
 ## v9.0 — one-click Apply, English-only UI, Reverse/Undo
 
