@@ -308,3 +308,41 @@ class V4DeepAccessTests(unittest.TestCase):
         rep=m.build_report([],{},extra={"skip_app_test":True,"deep_access":deep})
         self.assertIn("Full-access deep audit",m.report_html(rep))
         self.assertIn(b"Full-access deep audit",m.report_pdf(rep))
+
+
+class V41RouterOSAPITests(unittest.TestCase):
+    def test_len_codec(self):
+        for n in (0,5,127,128,300,16383,16384,100000):
+            enc=m._ros_encode_len(n)
+            class S:
+                def __init__(s,d): s.d=d; s.i=0
+                def recv(s,k):
+                    r=s.d[s.i:s.i+k]; s.i+=len(r); return r
+            self.assertEqual(m._ros_decode_len(S(enc)),n)
+    def _fake(self, enabled):
+        class FakeAPI:
+            def __init__(s): s.sets=[]
+            def login(s): return True
+            def close(s): pass
+            def command(s,cmd,attrs=None):
+                if cmd=="/ip/service/set": s.sets.append(attrs); enabled.append(attrs); return []
+                data={"/system/resource/print":[{"version":"7.16","board-name":"hAP","cpu-load":"3","uptime":"1d"}],
+                 "/ip/service/print":[{"name":"www-ssl","disabled":"true",".id":"*5"},{"name":"api-ssl","disabled":"false",".id":"*6"}],
+                 "/ip/firewall/connection/print":[{"src-address":"192.168.13.41:51000","dst-address":"142.250.1.1:443","protocol":"tcp","orig-bytes":"1000","repl-bytes":"5000","orig-packets":"10","repl-packets":"12"}],
+                 "/ip/dhcp-server/lease/print":[{"address":"192.168.13.41","host-name":"phone"}],
+                 "/ip/firewall/filter/print":[{"chain":"input"}]}
+                return data.get(cmd,[])
+        return lambda ip,u,p,port: FakeAPI()
+    def test_api_audit_flows_and_no_write_without_confirm(self):
+        enabled=[]; sec,flows,data=m.mikrotik_api_audit("192.168.13.1","admin","x",enable_wwwssl=False,api_factory=self._fake(enabled))
+        self.assertTrue(flows); self.assertEqual(flows[0]["bytes"],6000); self.assertEqual(enabled,[])
+        self.assertTrue(any("www-ssl is disabled" in x for x in sec["needs_enabling"]))
+    def test_enable_wwwssl_only_when_confirmed(self):
+        enabled=[]; sec,flows,data=m.mikrotik_api_audit("192.168.13.1","admin","x",enable_wwwssl=True,api_factory=self._fake(enabled))
+        self.assertEqual(len(enabled),1); self.assertIn("=.id=*5",enabled[0])
+    def test_deep_audit_rest_fail_falls_back_to_api(self):
+        enabled=[]
+        def fetch(url,u,p,**k): raise OSError("rest off")
+        sec,flows,data=m.mikrotik_deep_audit("192.168.13.1","admin","x",fetch=fetch,api_factory=self._fake(enabled),
+            ssh_fn=lambda ip,u,p: {"ok":False,"error":"no ssh"})
+        self.assertTrue(flows); self.assertTrue(any("API-SSL" in x for x in sec["checked"]))

@@ -152,3 +152,6 @@ credentials (memory only, never stored/logged/reported).
   --netflow-port 2055 --netflow-seconds 30`
 - Still ethical by design: authorized only, read-only, metadata never
   content, no exploitation/brute force/TLS interception/covert surveillance.
+
+## v4.1.0
+REST off? MikroTik audit now falls back to RouterOS API-SSL 8729 / API 8728 login (read-only allowlist, conntrack all-device traffic), then SSH, WinBox 8291 + WebFig detection. Optional UI checkbox enables www-ssl via API (single confirmed change) so REST works next run.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v4.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v4.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -11,13 +11,13 @@ backup policy...). CISA-aligned scoring. Python standard library only.
 Safety: private/loopback targets only, --authorized required, no
 exploitation, no credential guessing, no config changes.
 """
-import argparse, base64, struct, concurrent.futures, csv, html, ipaddress, json, math, os, shutil, statistics
+import argparse, base64, hashlib, struct, concurrent.futures, csv, html, ipaddress, json, math, os, shutil, statistics
 import re, socket, ssl, subprocess, sys, threading, time, urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "4.0.0"
+VERSION = "4.1.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -1447,7 +1447,163 @@ def mikrotik_conntrack_flows(conns,dns_cache=None,leases=None,now=None):
           "bytes_in":bin_,"packets":_num(c.get("orig-packets"))+_num(c.get("repl-packets")),
           "start":now-60,"end":now})
     return flows
-def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True):
+
+# ---- v4.1: RouterOS API (8728/8729) when REST www/www-ssl is off ----
+def _ros_encode_len(n):
+    if n < 0x80: return bytes([n])
+    if n < 0x4000: return (n | 0x8000).to_bytes(2,"big")
+    if n < 0x200000: return (n | 0xC00000).to_bytes(3,"big")
+    if n < 0x10000000: return (n | 0xE0000000).to_bytes(4,"big")
+    return b"\xf0" + n.to_bytes(4,"big")
+def _ros_decode_len(sock):
+    b = sock.recv(1)
+    if not b: raise ConnectionError("RouterOS API closed")
+    c = b[0]
+    if c < 0x80: return c
+    if c < 0xC0: return ((c & 0x3F) << 8) + sock.recv(1)[0]
+    if c < 0xE0:
+        d = sock.recv(2); return ((c & 0x1F) << 16) + int.from_bytes(d,"big")
+    if c < 0xF0:
+        d = sock.recv(3); return ((c & 0x0F) << 24) + int.from_bytes(d,"big")
+    return int.from_bytes(sock.recv(4),"big")
+def _ros_send(sock, words):
+    for w in words:
+        data = w.encode() if isinstance(w,str) else w
+        sock.sendall(_ros_encode_len(len(data)) + data)
+    sock.sendall(b"\x00")
+def _ros_recv(sock):
+    words=[]
+    while True:
+        n=_ros_decode_len(sock)
+        if n==0: return words
+        data=b""
+        while len(data)<n:
+            chunk=sock.recv(n-len(data))
+            if not chunk: raise ConnectionError("RouterOS API closed mid-word")
+            data+=chunk
+        words.append(data.decode(errors="ignore"))
+def _ros_rows(sentences):
+    rows=[]
+    for words in sentences:
+        if words and words[0]=="!re":
+            row={}
+            for w in words[1:]:
+                if w.startswith("=") and "=" in w[1:]:
+                    k,v=w[1:].split("=",1); row[k]=v
+            rows.append(row)
+    return rows
+class RouterOSAPI:
+    """Minimal RouterOS API client. Read-only allowlist enforced in caller;
+    single optional write: enable www-ssl when user ticked confirm box."""
+    def __init__(self, ip, username, password, port=8729, timeout=8, sock=None):
+        self.ip=ip; self.username=username; self._pw=password; self.port=port
+        if sock is not None: self.sock=sock
+        else:
+            raw=socket.create_connection((ip,port),timeout=timeout)
+            if port==8729:
+                ctx=ssl._create_unverified_context()
+                self.sock=ctx.wrap_socket(raw,server_hostname=ip)
+            else: self.sock=raw
+            self.sock.settimeout(timeout)
+    def _talk(self, words):
+        _ros_send(self.sock, words); out=[]
+        while True:
+            words_in=_ros_recv(self.sock); out.append(words_in)
+            if words_in and words_in[0] in ("!done","!trap","!fatal"): return out
+    def login(self):
+        # RouterOS >=6.43 plain login; older challenge-response fallback.
+        r=self._talk(["/login", f"=name={self.username}", f"=password={self._pw}"])
+        done=[w for w in r if w and w[0]=="!done"]
+        if done:
+            ret=next((w[5:] for w in done[0] if w.startswith("=ret=")),"")
+            if ret:  # pre-6.43 challenge
+                chal=bytes.fromhex(ret)
+                digest=hashlib.md5(b"\x00"+self._pw.encode()+chal).hexdigest()
+                r=self._talk(["/login", f"=name={self.username}", f"=response=00{digest}"])
+                if any(w and w[0]=="!done" for w in r): return True
+                raise PermissionError("RouterOS API login rejected")
+            return True
+        raise PermissionError("RouterOS API login rejected")
+    def command(self, cmd, attrs=None):
+        return _ros_rows(self._talk([cmd]+(attrs or [])))
+    def close(self):
+        try: self._talk(["/quit"])
+        except Exception: pass
+        try: self.sock.close()
+        except Exception: pass
+
+ROS_READONLY = {"/system/resource/print","/ip/service/print","/ip/firewall/connection/print",
+ "/ip/dhcp-server/lease/print","/ip/arp/print","/ip/firewall/filter/print",
+ "/ip/firewall/nat/print","/queue/simple/print","/interface/print","/user/print",
+ "/ip/dns/cache/print","/system/package/update/print"}
+def mikrotik_api_audit(ip, username, password, enable_wwwssl=False, api_factory=None):
+    """REST-independent MikroTik audit via API-SSL 8729 then API 8728.
+    Returns (section, flows, data). Never raises."""
+    sec={"title":f"MikroTik API audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
+    flows=[]; data={}
+    if not is_private(ip):
+        sec["findings"].append("Refused: private/loopback IPs only."); return sec,flows,data
+    api=None; last=""
+    for port in (8729,8728):
+        try:
+            api=(api_factory(ip,username,password,port) if api_factory
+                 else RouterOSAPI(ip,username,password,port=port))
+            api.login(); sec["checked"].append(f"RouterOS API {'API-SSL 8729' if port==8729 else 'API 8728 (plain — prefer API-SSL, restrict source)'} authenticated")
+            if port==8728: sec["findings"].append("WARNING: plain API 8728 used — enable api-ssl, disable/restrict plain api")
+            break
+        except Exception as e:
+            last=type(e).__name__; api=None; continue
+    if api is None:
+        sec["findings"].append(f"RouterOS API 8729/8728 not completed ({last})")
+        sec["needs_enabling"].append("In WinBox > IP > Services enable api-ssl (8729, admin IP only) or SSH; WinBox 8291 alone cannot be scripted.")
+        return sec,flows,data
+    try:
+        def cmd(c):
+            assert c in ROS_READONLY, c
+            try: return api.command(c)
+            except Exception: return []
+        res=(cmd("/system/resource/print") or [{}])[0]
+        if res: sec["findings"].append(f"RouterOS {res.get('version','?')} board {res.get('board-name','?')} CPU {res.get('cpu-load','?')}% uptime {res.get('uptime','?')}")
+        services=cmd("/ip/service/print"); leases=cmd("/ip/dhcp-server/lease/print")
+        arp=cmd("/ip/arp/print"); conns=cmd("/ip/firewall/connection/print")
+        filt=cmd("/ip/firewall/filter/print"); nat=cmd("/ip/firewall/nat/print")
+        queues=cmd("/queue/simple/print"); ifaces=cmd("/interface/print"); users=cmd("/user/print")
+        dns=cmd("/ip/dns/cache/print")
+        sec["findings"] += [f"Interfaces: {len(ifaces)}; DHCP leases/devices: {len(leases)}; ARP: {len(arp)}",
+          f"Firewall filter rules: {len(filt)}"+(" — WARNING none" if not filt else "")+f"; NAT: {len(nat)}; queues: {len(queues)}; users: {len(users)}; live connections: {len(conns)}"]
+        bad=[x.get("name") for x in services if str(x.get("disabled")).lower()=="false" and x.get("name") in ("telnet","ftp","api","www")]
+        sec["findings"].append("Risky services enabled: "+(", ".join(bad) if bad else "none of telnet/ftp/api/www"))
+        flows=mikrotik_conntrack_flows(conns,dns,leases)
+        if flows: sec["checked"].append(f"API connection tracking converted to {len(flows)} all-device flows (metadata only)")
+        data={"leases":leases,"arp":arp}
+        # Optional single write, only with explicit UI checkbox confirmation.
+        wwwssl=next((x for x in services if x.get("name")=="www-ssl"),None)
+        if wwwssl and str(wwwssl.get("disabled")).lower()=="true":
+            if enable_wwwssl:
+                try:
+                    api.command("/ip/service/set",[f"=.id={wwwssl.get('.id','')}", "=disabled=no"])
+                    sec["findings"].append("www-ssl ENABLED via API at your confirmed request — re-run audit for REST deep check. Restrict it to admin IP in IP > Services.")
+                    sec["checked"].append("www-ssl enabled via API (user-confirmed)")
+                except Exception as e:
+                    sec["needs_enabling"].append(f"Could not enable www-ssl via API ({type(e).__name__}); enable manually WinBox > IP > Services.")
+            else:
+                sec["needs_enabling"].append("www-ssl is disabled (that is why REST failed). Tick 'Enable www-ssl via API' and re-run, or enable manually WinBox > IP > Services (admin IP only). API audit above already covers conntrack/DHCP/firewall.")
+    finally:
+        try: api.close()
+        except Exception: pass
+    return sec,flows,data
+def webfig_probe(ip, timeout=3):
+    """WebFig session surface detection (no credential use)."""
+    for scheme,port in (("https",443),("http",80)):
+        try:
+            req=urllib.request.Request(f"{scheme}://{ip}:{port}/webfig/",headers={"User-Agent":"LocalNetworkAuditor"})
+            with urllib.request.urlopen(req,timeout=timeout,context=ssl._create_unverified_context()) as r:
+                body=r.read(4096).decode(errors="ignore").lower()
+                return {"reachable":True,"url":f"{scheme}://{ip}:{port}/webfig/","mikrotik_hint":"mikrotik" in body or "webfig" in body}
+        except Exception: continue
+    return {"reachable":False}
+
+def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True,enable_wwwssl=False,api_factory=None,ssh_fn=None):
     """Full read-only MikroTik audit: REST deep + conntrack/DHCP/ARP/
     firewall/queue + Torch attempt. Never fails; partial with guidance."""
     sec={"title":f"MikroTik full-access audit {ip}","findings":[],"needs_enabling":[],"checked":[]}
@@ -1466,8 +1622,22 @@ def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True):
         except Exception as e:
             sec["findings"].append(f"REST {scheme}:{port} not completed ({type(e).__name__})")
     if not base:
-        sec["needs_enabling"] += ["Enable www-ssl in WinBox > IP > Services (admin IP only), or SSH, then re-run deep audit.",
-          "Alternative: enable Traffic Flow (IP > Traffic Flow) to this PC NetFlow port for all-device traffic without REST."]
+        # v4.1: REST off != audit off. RouterOS API, then SSH, WinBox/WebFig detection.
+        api_sec,api_flows,api_data=mikrotik_api_audit(ip,username,password,enable_wwwssl=enable_wwwssl,api_factory=api_factory)
+        sec["findings"]+=api_sec["findings"]; sec["checked"]+=api_sec["checked"]
+        sec["needs_enabling"]+=api_sec["needs_enabling"]; flows+=api_flows; data.update(api_data)
+        if not flows:
+            r=(ssh_fn or ssh_check)(ip,username,password)
+            if r.get("ok"):
+                sec["findings"]+=r.get("findings",[]); sec["checked"].append("SSH read-only allowlisted commands")
+            else:
+                sec["needs_enabling"].append("SSH fallback: "+str(r.get("error","failed")))
+        ports=[p for p in (8291,8728,8729,22) if probe(ip,p,timeout=1.5)]
+        if 8291 in ports: sec["checked"].append("WinBox 8291 reachable (detection only; WinBox protocol is not scriptable)")
+        wf=webfig_probe(ip)
+        if wf.get("reachable"): sec["checked"].append("WebFig session page reachable: "+wf["url"])
+        if not flows:
+            sec["needs_enabling"].append("For all-device traffic without REST/API: enable Traffic Flow (IP > Traffic Flow) to this PC NetFlow port 2055.")
         return sec,flows,data
     sec["checked"].append("MikroTik REST authenticated (read-only allowlist)")
     for path in MIKROTIK_DEEP_REST[1:]:
@@ -1685,7 +1855,7 @@ def deep_access_audit(profile,fetch=None):
         user=str(t.get("username") or ""); pw=str(t.get("password") or ""); token=str(t.get("token") or "")
         try:
             if kind=="mikrotik":
-                sec,f,_=mikrotik_deep_audit(ip,user,pw,fetch=fetch); flows+=f; sources.append("MikroTik REST/Torch/conntrack")
+                sec,f,_=mikrotik_deep_audit(ip,user,pw,fetch=fetch,enable_wwwssl=bool(t.get("enable_wwwssl"))); flows+=f; sources.append("MikroTik REST/Torch/conntrack")
             elif kind=="fortigate":
                 sec,f=fortigate_deep_audit(ip,user,pw,token,fetch=fetch); flows+=f; sources.append("FortiGate REST")
             elif kind=="pfsense":
@@ -1736,6 +1906,7 @@ are used once in memory for read-only checks — never stored or logged.</p>
 <tr><td><select id=dkind><option>mikrotik</option><option>fortigate</option><option>pfsense</option><option>ubiquiti</option><option>switch</option><option>endpoint</option></select></td>
 <td><input id=dip placeholder="192.168.13.1"></td><td><input id=duser placeholder="admin"></td>
 <td><input id=dpass type=password placeholder="memory only"></td></tr></table>
+<label><input type=checkbox id=denable> MikroTik: if www-ssl is off, enable it via API (one confirmed change)</label><br>
 <label><input type=checkbox id=dnf> Also listen NetFlow/IPFIX</label>
 <label>UDP port <input id=dnfport type=number value=2055 size=6></label>
 <label>seconds <input id=dnfdur type=number value=15 size=5></label>
@@ -1827,7 +1998,7 @@ async function deepaudit(){
  document.getElementById('deepout').textContent='Deep audit running (read-only)…';
  const body={consent_owner:document.getElementById('downer').value,
   targets:[{kind:document.getElementById('dkind').value,ip:document.getElementById('dip').value,
-   username:document.getElementById('duser').value,password:document.getElementById('dpass').value}],
+   username:document.getElementById('duser').value,password:document.getElementById('dpass').value,enable_wwwssl:document.getElementById('denable').checked}],
   netflow:{enabled:document.getElementById('dnf').checked,port:+document.getElementById('dnfport').value,duration:+document.getElementById('dnfdur').value}};
  document.getElementById('dpass').value='';
  const s=await (await fetch('/api/deep-audit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
