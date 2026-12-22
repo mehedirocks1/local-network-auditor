@@ -408,4 +408,86 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"5.1.0")
+        self.assertEqual(m.VERSION,"6.0.0")
+
+
+class V6LiveTests(unittest.TestCase):
+    def test_packet_rows_wireshark_style(self):
+        rows=m.packet_rows(m.demo_flows(),classify_fn=m.classify_app)
+        self.assertTrue(rows)
+        r=rows[0]
+        for k in ["no","time","src","dst","proto","src_port","dst_port","len","app","info"]:
+            self.assertIn(k,r)
+        self.assertTrue(any(x["app"]=="WhatsApp" for x in rows))
+        a=m.analyze_flows(m.demo_flows())
+        self.assertEqual(a["packet_count"],len(rows))
+        self.assertIn("Packet table",m.report_html(m.build_report([],{},extra={"skip_app_test":True,"flows":m.demo_flows()})))
+    def test_netwatch_transitions(self):
+        state={}; devs=[{"ip":"192.168.13.45","type":"host","open_ports":[445]}]
+        s1=m.netwatch_snapshot(devs,state=state,probe_fn=lambda ip,p:3.0,arp={},now=1000)
+        self.assertEqual(s1["online"],1); self.assertEqual(s1["events"][0]["event"],"up")
+        s2=m.netwatch_snapshot(devs,state=state,probe_fn=lambda ip,p:None,arp={},now=1010)
+        self.assertEqual(s2["online"],0); self.assertEqual(s2["events"][0]["event"],"down")
+        self.assertEqual(s2["nodes"][0]["transitions"],1)
+        self.assertEqual(s2["nodes"][0]["uptime_pct"],50.0)
+        s3=m.netwatch_snapshot(devs,state=state,probe_fn=lambda ip,p:None,
+            arp={"192.168.13.45":"aa:bb"},now=1020)
+        self.assertEqual(s3["online"],1)  # ARP presence counts as up
+    def test_osint_offline_and_online_optin(self):
+        r=m.osint_enrich(["192.168.13.1","8.8.8.8"],online=False,
+            reverse_fn=lambda ip:"host.local")
+        self.assertEqual(r["results"][0]["scope"],"private/local")
+        self.assertEqual(r["results"][1]["asn"],"")  # no online lookup by default
+        calls=[]
+        def fetch(ip):
+            calls.append(ip)
+            return {"asn":"AS15169","org":"Google LLC","country_name":"United States","city":"Mountain View"}
+        r2=m.osint_enrich(["192.168.13.1","8.8.8.8"],online=True,
+            reverse_fn=lambda ip:"dns.google",fetch_fn=fetch)
+        self.assertEqual(calls,["8.8.8.8"])  # private IP never sent
+        self.assertEqual(r2["results"][1]["asn"],"AS15169")
+        self.assertEqual(r2["results"][1]["org"],"Google LLC")
+    def test_honeypot_alert_and_consent(self):
+        from auditor_live import HoneypotManager
+        hp=HoneypotManager()
+        self.assertFalse(hp.start([2222],consent_owner="")["ok"])
+        self.assertFalse(hp.start([80],consent_owner="Mehedi")["ok"])  # privileged port refused
+        res=hp.start([0+22222],consent_owner="Mehedi",bind="127.0.0.1")
+        self.assertTrue(res["ok"],res)
+        try:
+            import socket as _s, time as _t
+            with _s.create_connection(("127.0.0.1",22222),timeout=3) as c:
+                c.sendall(b"should-not-be-stored")
+            for _ in range(30):
+                if hp.status()["alert_count"]: break
+                _t.sleep(0.1)
+            st=hp.status()
+            self.assertEqual(st["alert_count"],1)
+            self.assertEqual(st["alerts"][0]["src_ip"],"127.0.0.1")
+            self.assertNotIn("should-not-be-stored",str(st))
+        finally:
+            hp.stop()
+        self.assertFalse(hp.status()["running"])
+    def test_v6_ui_auto_live_packet_netwatch_osint_honeypot(self):
+        srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{srv.server_address[1]}"
+            page=urllib.request.urlopen(base+"/",timeout=5).read().decode()
+            for n in ["Live network view + NetWatch","Packet table","Capture packets",
+                      "OSINT enrichment","Honeypot","auto-refresh 10s","pktfilter",
+                      "live();netwatch();liveTimer()","renderPackets","honeypotStart"]:
+                self.assertIn(n,page)
+            def post(path,obj):
+                req=urllib.request.Request(base+path,data=json.dumps(obj).encode(),
+                    headers={"Content-Type":"application/json"})
+                return json.loads(urllib.request.urlopen(req,timeout=10).read())
+            nw=post("/api/netwatch",{"devices":[{"ip":"127.0.0.1","type":"host","open_ports":[9]}],"reset":True})
+            self.assertIn("event_log",nw)
+            osi=post("/api/osint",{"targets":"127.0.0.1","online":False})
+            self.assertEqual(osi["results"][0]["scope"],"private/local")
+            demo=post("/api/flow-demo",{})
+            self.assertTrue(demo["analysis"]["packet_table"])
+            hp=post("/api/honeypot/status",{})
+            self.assertIn("alert_count",hp)
+        finally: srv.shutdown()

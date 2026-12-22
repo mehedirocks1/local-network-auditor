@@ -185,6 +185,8 @@ then open http://127.0.0.1:8765/ — STEP 0 access, scan, report.
 CLI extras: `python local_network_auditor.py modules`,
 `python local_network_auditor.py ask "CCTV নিরাপদ করতে কী করব?"`
 
+## v5.1.1 — SyntaxWarning removed (web page is now a raw string; JS regex unchanged)
+
 ## v5.1.0 — Scan fix, professional panel, MikroTik services-off guidance
 - **Scan button fixed**: immediate feedback, button disables while scanning,
   plain IP auto-converts to /24, invalid subnet shows a clear error in the
@@ -201,3 +203,26 @@ CLI extras: `python local_network_auditor.py modules`,
 - **SSH without paramiko**: falls back to PuTTY `plink` (password via
   temporary pwfile, deleted) or system OpenSSH (key/batch), plus an
   **Install paramiko** button in the panel (`pip install --user paramiko`).
+
+## v6.0.0 — Live view, packet table, NetWatch, OSINT, honeypot
+- **Live network view fixed**: auto-shows immediately after scan, auto-refresh
+  every 10s (UP/DOWN pills, latency, category bars, gateway, last refresh).
+- **Packet table (Wireshark-style)**: No. / time / source / destination /
+  protocol / ports / length / app / info for every packet/flow header, with
+  live filter. Sources: tshark header-fields (byte-accurate), scapy
+  header-only, MikroTik conntrack/NetFlow (STEP 0), netstat fallback.
+  Payload, message and call content are never read or stored.
+- **NetWatch**: up/down monitor over scanned devices — status since,
+  uptime %, transition count and an event log, polled every 10s.
+  CLI: `python local_network_auditor.py netwatch --authorized --cidr 192.168.13.0/24`
+- **OSINT enrichment**: reverse DNS for any target; ASN / organisation /
+  country via ipapi.co only when you tick online lookup (public IPs only,
+  private LAN IPs are never sent). One click enriches packet destinations.
+  CLI: `python local_network_auditor.py osint 8.8.8.8 --online`
+- **Honeypot**: decoy SSH/Telnet/HTTP/RDP-like ports (2222/2323/8081/33890)
+  on the audit PC itself, consent required. Any connection = alert with
+  source IP/time/service; visitor input is never read or stored. Allow the
+  ports in the PC firewall so LAN devices can reach them.
+  CLI: `python local_network_auditor.py honeypot --authorized --consent-owner "Owner" --duration 300`
+- New code lives in `auditor_live.py`; packet table, NetWatch events, OSINT
+  and honeypot alerts are included in the HTML/PDF/JSON report.

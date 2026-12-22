@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v5.1.0 — authorized defensive LAN audit.
+"""Local Network Auditor v6.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "5.1.0"
+VERSION = "6.0.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -27,6 +27,13 @@ try:
     from auditor_core import audit as sentinel_audit, DEMO as SENTINEL_DEMO
 except Exception:  # pragma: no cover
     SENTINEL_MODULES, analyst_ask, sentinel_audit, SENTINEL_DEMO = [], None, None, {}
+# v6 live visibility: packet table, NetWatch, OSINT, honeypot (auditor_live.py)
+try:
+    from auditor_live import packet_rows, netwatch_snapshot, osint_enrich, HONEYPOT
+except Exception:  # pragma: no cover
+    packet_rows = netwatch_snapshot = osint_enrich = HONEYPOT = None
+NETWATCH_STATE = {}
+OSINT_CACHE = {}
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -1070,6 +1077,7 @@ def build_report(devices, answers, extra=None):
       "missing_infrastructure":missing_infrastructure(devices,answers,extra.get("endpoint_local")),
       "app_usage":app_usage,"flow_analysis":extra.get("flow_analysis") or analyze_flows(extra.get("flows") or []),
       "remediation_roadmap":remediation_roadmap(missing,devices,app_usage,proto),"live_view":extra.get("live_view"),
+      "netwatch":extra.get("netwatch"),"osint":extra.get("osint"),"honeypot":extra.get("honeypot"),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
@@ -1122,6 +1130,17 @@ def report_html(rep):
             deep_block+="<h3>All-device traffic (gateway/NetFlow metadata)</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th><th>Flows</th></tr>"+"".join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in fa2.get("per_device",[]))+"</table>"
             deep_block+="<ul>"+"".join(f"<li>{html.escape(x['summary'])}</li>" for x in fa2.get("whatsapp_sessions",[]))+"</ul>"
 
+    fa3=rep.get("flow_analysis") or {}
+    pkt_rows="".join(f"<tr><td>{r['no']}</td><td>{html.escape(str(r.get('time','')))}</td><td>{html.escape(str(r['src']))}</td><td>{html.escape(str(r['dst']))}</td><td>{html.escape(str(r['proto']))}</td><td>{r['dst_port']}</td><td>{r['len']}</td><td>{html.escape(str(r['info']))}</td></tr>" for r in fa3.get("packet_table",[])[:100])
+    nw=rep.get("netwatch") or {}; osi=rep.get("osint") or {}; hp=rep.get("honeypot") or {}
+    live_block="<h2>Packet table (header metadata only, Wireshark-style)</h2>"
+    live_block+=("<table><tr><th>No</th><th>Time (UTC)</th><th>Source</th><th>Destination</th><th>Proto</th><th>Dst port</th><th>Len</th><th>Info</th></tr>"+pkt_rows+"</table>") if pkt_rows else "<p>No packet/flow metadata in this report — run packet capture (consent) or deep audit first.</p>"
+    if nw:
+        live_block+=f"<h2>NetWatch up/down ({nw.get('online',0)}/{nw.get('total',0)} up)</h2><ul>"+"".join(f"<li>{html.escape(str(e.get('time','')))} {html.escape(str(e.get('ip','')))} {html.escape(str(e.get('event','')).upper())} — {html.escape(str(e.get('detail','')))}</li>" for e in nw.get("event_log",[])[:30])+"</ul>"
+    if osi:
+        live_block+="<h2>OSINT enrichment</h2><table><tr><th>Target</th><th>IP</th><th>Reverse DNS</th><th>ASN</th><th>Org</th><th>Country</th></tr>"+"".join(f"<tr><td>{html.escape(str(r.get('target','')))}</td><td>{html.escape(str(r.get('ip','')))}</td><td>{html.escape(str(r.get('reverse_dns','')))}</td><td>{html.escape(str(r.get('asn','')))}</td><td>{html.escape(str(r.get('org','')))}</td><td>{html.escape(str(r.get('country','')))}</td></tr>" for r in osi.get("results",[]))+"</table>"
+    if hp:
+        live_block+=f"<h2>Honeypot alerts ({hp.get('alert_count',0)})</h2><ul>"+"".join(f"<li>{html.escape(str(a.get('time','')))} {html.escape(str(a.get('src_ip','')))} → port {a.get('dst_port')} ({html.escape(str(a.get('service','')))})</li>" for a in hp.get("alerts",[])[:30])+"</ul>"
     sen=rep.get("sentinel") or {}
     sen_block=""
     if sen:
@@ -1175,6 +1194,7 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 {''.join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in (rep.get('flow_analysis') or {}).get('per_app',[]))}</table>
 <ul>{''.join(f"<li>{html.escape(x['summary'])}</li>" for x in (rep.get('flow_analysis') or {}).get('whatsapp_sessions',[])) or '<li>No WhatsApp flow pattern in window.</li>'}</ul>
 <h3>Anomaly hints (metadata only)</h3><ul>{''.join(f"<li><b>{html.escape(h['type'])}</b> [{html.escape(h['severity'])}] {html.escape(h.get('evidence',''))} — {html.escape(h.get('fix',''))}</li>" for h in (rep.get('flow_analysis') or {}).get('anomaly_hints',[])) or '<li>None in window.</li>'}</ul>
+{live_block}
 {sen_block}
 <h2>Remediation roadmap</h2>
 {''.join(f"<h3>{label}</h3><ul>"+"".join(f"<li>{html.escape(x)}</li>" for x in (rep.get('remediation_roadmap') or remediation_roadmap(rep.get('missing_controls',[]),rep.get('devices',[]),rep.get('app_usage'),rep.get('protocol_findings',[]))).get(key,[]))+"</ul>" for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")))}
@@ -1231,6 +1251,14 @@ def report_pdf(rep):
     lines += [f" - app {d['name']} {d['mb']} MB avg {d['avg_kbps']} kbps" for d in fa.get("per_app",[])]
     lines += [" - "+x["summary"] for x in fa.get("whatsapp_sessions",[])]
     lines += [f" - ANOMALY {h['type']} [{h['severity']}] {h.get('evidence','')}" for h in fa.get("anomaly_hints",[])] or [" - no anomaly hints in window"]
+    lines += ["", f"Packet table (header only): {fa.get('packet_count',0)} rows"]
+    lines += [f" - #{r['no']} {r['src']} -> {r['dst']} {r['proto']}/{r['dst_port']} len {r['len']} {r['info']}" for r in fa.get("packet_table",[])[:30]]
+    nw=rep.get("netwatch") or {}
+    if nw: lines += ["", f"NetWatch: {nw.get('online',0)}/{nw.get('total',0)} up"]+[f" - {e.get('time','')} {e.get('ip','')} {str(e.get('event','')).upper()}" for e in nw.get("event_log",[])[:20]]
+    osi=rep.get("osint") or {}
+    if osi: lines += ["", "OSINT:"]+[f" - {r.get('target','')} {r.get('ip','')} {r.get('reverse_dns','')} {r.get('asn','')} {r.get('org','')} {r.get('country','')}" for r in osi.get("results",[])]
+    hp=rep.get("honeypot") or {}
+    if hp: lines += ["", f"Honeypot alerts: {hp.get('alert_count',0)}"]+[f" - {a.get('time','')} {a.get('src_ip','')} -> port {a.get('dst_port')} {a.get('service','')}" for a in hp.get("alerts",[])[:20]]
     rm = rep.get("remediation_roadmap") or remediation_roadmap(rep.get("missing_controls",[]))
     lines += ["", "Remediation roadmap:"]
     for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")):
@@ -1332,6 +1360,7 @@ def analyze_flows(flows, dns_queries=None):
     if not flows:
         return {"flows":0,"note":"No flow metadata collected yet. Run flow-collect with owner consent, or import flows JSON/CSV.",
           "per_device":[],"per_app":[],"whatsapp_sessions":[],"anomaly_hints":[],
+          "packet_table":[],"packet_count":0,
           "privacy":"Header metadata only (IP/port/proto/time/bytes). Payload/content never stored."}
     t0=min(f["start"] for f in flows); t1=max(f["end"] for f in flows); span=max(1.0,t1-t0)
     dev={}; app={}
@@ -1412,6 +1441,8 @@ def analyze_flows(flows, dns_queries=None):
               "fix":"Confirm authorized scanner; otherwise isolate source and check for malware/lateral movement."})
     return {"flows":len(flows),"window_s":round(span,1),"per_device":finish(dev),"per_app":finish(app),
       "whatsapp_sessions":sessions,"anomaly_hints":hints,"top_flows":sorted(flows,key=lambda x:-x["bytes"])[:20],
+      "packet_table":packet_rows(flows,classify_fn=classify_app) if packet_rows else [],
+      "packet_count":len(flows),
       "privacy":"Header metadata only (IP/port/proto/time/bytes). Payload/content never stored, no contact/message/call content."}
 def parse_netstat(text):
     flows=[]
@@ -1453,7 +1484,7 @@ def collect_flows(duration=10, consent_owner="", runner=None, which=None):
                   "bytes":int(c[8] or 0),"packets":1,"host":c[9] if len(c)>9 else "",
                   "dns_query":c[10] if len(c)>10 else ""})
             return {"ok":True,"method":"tshark header-fields only (snaplen 128, payload discarded)",
-                    "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"analysis":analyze_flows(flows)}
+                    "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"packets":packet_rows(flows,classify_fn=classify_app) if packet_rows else [],"analysis":analyze_flows(flows)}
         except Exception as e:
             pass  # fall through to netstat
     # scapy optional, header only
@@ -1492,7 +1523,7 @@ def collect_flows(duration=10, consent_owner="", runner=None, which=None):
         time.sleep(min(2,max(0,end-time.time())))
     flows=list(seen.values())
     return {"ok":True,"method":"netstat/ss connection snapshots (stdlib fallback; byte counts unavailable, duration/presence only — install tshark for byte-accurate flows)",
-            "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"analysis":analyze_flows(flows)}
+            "consent_owner":consent_owner,"duration_s":duration,"flows":flows,"packets":packet_rows(flows,classify_fn=classify_app) if packet_rows else [],"analysis":analyze_flows(flows)}
 def load_flows(path):
     text=open(path).read()
     if path.lower().endswith(".csv"):
@@ -2016,7 +2047,7 @@ def deep_access_audit(profile,fetch=None):
 
 # ---------------- Web UI with live progress ----------------
 JOBS = {}
-PAGE = """<!doctype html><html><head><meta charset=utf-8>
+PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
 <title>Local Network Auditor</title>
 <style>
 :root{--navy:#0b1f3a;--blue:#0f6cbd;--green:#16794c;--red:#b00020;--bg:#eef2f7;--card:#fff;--mut:#5a6b7f;--line:#d7e0ea}
@@ -2041,6 +2072,16 @@ th{background:var(--navy);color:#fff}tr:nth-child(even) td{background:#f4f8fc}
 .risk{color:var(--red);font-weight:600}.mut{color:var(--mut)}code,pre{background:#0b1f3a;color:#d8ecff;border-radius:8px;padding:.15rem .45rem}
 pre{padding:.9rem;overflow:auto}details{border:1px solid var(--line);border-radius:10px;padding:.6rem .9rem;margin:.45rem 0;background:#fbfdff}
 summary{cursor:pointer;font-weight:600;color:var(--navy)}
+.pktwrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+.pktwrap table{margin:0;font-family:Consolas,Menlo,monospace;font-size:.82rem}
+.pktwrap th{position:sticky;top:0;z-index:1}
+tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#eaf7ee}
+.pill{display:inline-block;border-radius:20px;padding:.12rem .65rem;font-weight:700;font-size:.8rem}
+.up{background:#dff5e6;color:#0d5c34}.down{background:#fde3e3;color:#8f0018}
+.alert{background:#fff1f1;border:1.5px solid #e6a3a3;border-radius:10px;padding:.7rem 1rem;margin:.5rem 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.7rem;margin:.7rem 0}
+.stat{background:#f4f8fc;border:1px solid var(--line);border-radius:12px;padding:.8rem}
+.stat b{font-size:1.35rem;color:var(--navy);display:block}
 .guide{background:#fff8e6;border:1.5px solid #e6b800;border-radius:12px;padding:1rem 1.2rem;margin:.8rem 0}
 #msg{font-weight:600;color:var(--navy)}footer{max-width:1080px;margin:0 auto 2rem;padding:0 1rem;color:var(--mut);font-size:.85rem}
 </style></head>
@@ -2086,27 +2127,49 @@ summary{cursor:pointer;font-weight:600;color:var(--navy)}
 <span class=mut>Private subnet only, e.g. 192.168.13.0/24 — progress shows below.</span>
 <div class=bar><div class=fill id=fill></div></div><p id=msg></p>
 <div id=dashboard></div><div id=devices></div></section>
-<h2>Live network view</h2><p>Auto-refresh hints from TCP response + ARP. Not packet capture / not Wireshark.</p>
-<button onclick=live()>Refresh live view</button>
-<label><input type=checkbox id=liveauto onchange=liveTimer()> auto-refresh 10s</label>
-<div id=liveview></div>
-<h2>App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
-<button onclick=apptest()>Test apps</button><div id=appout></div>
-<h2>Flow metadata collector (Phase 1)</h2>
-<p>Header-only: IP/port/protocol/time/bytes. <b>Payload, message and call content are never stored.</b>
-WhatsApp is reported only as messaging vs call <i>pattern</i> with time/volume.</p>
+<section class=card id=livecard><h2 style="margin-top:0">Live network view + NetWatch</h2>
+<p class=mut>Auto-shows right after scan and refreshes every 10s: online devices, latency, UP/DOWN events. TCP response + ARP from this PC — a device that blocks TCP can show DOWN while still on.</p>
+<button onclick="live();netwatch()">Refresh now</button>
+<label><input type=checkbox id=liveauto checked onchange=liveTimer()> auto-refresh 10s</label>
+<div id=liveview><p class=mut>Run <b>1. Scan network</b> above — the live view and NetWatch appear here automatically.</p></div>
+<h3>NetWatch events (up / down)</h3><div id=netwatchout><p class=mut>No NetWatch checks yet.</p></div></section>
+<section class=card><h2 style="margin-top:0">Packet table — Wireshark-style (header metadata only)</h2>
+<p class=mut>Every packet/flow header: time, source, destination, protocol, port, length, app/info. <b>Payload, message and call content are never read or stored.</b> Byte-accurate with tshark/Wireshark installed, MikroTik conntrack/NetFlow from STEP 0, or netstat snapshots as fallback.</p>
 <label><input type=checkbox id=consent> Network owner authorized this audit</label>
 <label>Owner name <input id=owner placeholder="owner / company"></label>
-<label>Seconds <input id=flowdur type=number value=15 min=1 max=300 size=5></label>
-<button onclick=flowcollect()>Collect flow metadata</button>
-<button onclick=flowdemo()>Demo flow analysis</button><div id=flowout></div>
+<label>Seconds <input id=flowdur type=number value=15 min=1 max=300 size=5></label><br>
+<button onclick=flowcollect()>▶ Capture packets (header only)</button>
+<button class=ghost onclick=flowdemo()>Demo packets</button>
+<label>Filter <input id=pktfilter placeholder="ip / app / port / proto" oninput=renderPackets()></label>
+<div id=pktout><p class=mut>No packets yet — capture above, run STEP 0 deep audit, or load the demo.</p></div>
+<div id=flowout></div></section>
+<section class=card><h2 style="margin-top:0">OSINT enrichment</h2>
+<p class=mut>Reverse DNS for any IP/host. ASN / organisation / country lookup is <b>opt-in</b> — only the public IP is sent to ipapi.co; private LAN IPs are never sent.</p>
+<label>Targets <input id=osinttargets size=42 placeholder="8.8.8.8, web.whatsapp.com"></label>
+<label><input type=checkbox id=osintonline> online ASN/org lookup</label>
+<button onclick=osint()>Enrich</button>
+<button class=ghost onclick=osintFromPackets()>Use packet destinations</button>
+<div id=osintout></div></section>
+<section class=card><h2 style="margin-top:0">Honeypot — decoy ports on this PC</h2>
+<p class=mut>Opens decoy SSH/Telnet/HTTP/RDP-like ports on <b>this audit PC</b>. Anything connecting is scanning, worming or misconfigured — you get an alert with source IP/time. Visitor input is never read or stored. Allow the ports in the PC firewall so LAN devices can reach them.</p>
+<label><input type=checkbox id=hpconsent> I authorize a honeypot on this PC</label>
+<label>Owner <input id=hpowner placeholder="owner / company"></label>
+<label>Ports <input id=hpports value="2222,2323,8081,33890" size=24></label><br>
+<button onclick=honeypotStart()>Start honeypot</button>
+<button class=ghost onclick=honeypotStop()>Stop</button>
+<button class=ghost onclick=honeypotStatus()>Refresh alerts</button>
+<div id=honeypotout><p class=mut>Honeypot not running.</p></div></section>
+<h2>App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
+<button onclick=apptest()>Test apps</button><div id=appout></div>
+
 <h2>2. Things that cannot be scanned</h2><div id=quiz></div>
 <h2>2b. Enterprise modules (Sentinel 2027) — 28 modules</h2>
 <p>Access first (STEP 0), scan with progress (step 1), then answer what cannot be scanned. Unanswered = NOT VERIFIED, never counted safe.</p>
 <div id=modules></div>
 <button onclick=report()>3. Build report</button><div id=out></div>
 <script>
-let devices=[];
+let devices=[];window._packets=[];
+function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const CONTROLS=__CONTROLS__;
 document.getElementById('quiz').innerHTML=CONTROLS.map(c=>
  `<p>${c[1]} <select id=q_${c[0]}><option>no</option><option>partial</option>
@@ -2149,7 +2212,7 @@ async function start(){
    msg.textContent=(st.percent||0)+'% — '+(st.message||'scanning…');
    if(st.done){
     if(/^error:/.test(st.message||''))throw new Error(st.message);
-    devices=st.devices||[];show();
+    devices=st.devices||[];show();live();netwatch();liveTimer();
     msg.textContent='100% — scan complete: '+devices.length+' device(s) found.';
     break;
    }
@@ -2182,18 +2245,80 @@ async function login(i){
  document.getElementById('lr'+i).innerHTML=h||('<span class=risk>'+(s.error||'no result')+'</span>');
 }
 let liveInt=null;
-function bars(obj){const m=Math.max(1,...Object.values(obj));return Object.entries(obj).map(([k,v])=>`<div>${k} <span style="display:inline-block;background:#16794c;color:#fff;padding:2px 6px;width:${Math.round(220*v/m)}px">${v}</span></div>`).join('');}
-async function live(){const r=await fetch('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})});const s=await r.json();
- document.getElementById('liveview').innerHTML=`<p><b>${s.online}/${s.total} online</b> gateway ${s.gateway||'-'} · ${s.generated}</p>`+bars(s.by_category)+
- '<table><tr><th>IP</th><th>Category</th><th>Type</th><th>Online</th><th>Latency ms</th><th>Activity</th></tr>'+
- s.nodes.map(n=>`<tr><td>${n.ip}</td><td>${n.category}</td><td>${n.type}</td><td>${n.online?'🟢':'🔴'}</td><td>${n.latency_ms??'-'}</td><td>${n.activity_hint}</td></tr>`).join('')+'</table><p>'+s.note+'</p>';
- document.getElementById('dashboard').innerHTML='<h2>Dashboard</h2>'+bars(s.by_category);}
-function liveTimer(){clearInterval(liveInt);if(document.getElementById('liveauto').checked){live();liveInt=setInterval(live,10000);}}
+function bars(obj){const m=Math.max(1,...Object.values(obj));return Object.entries(obj).map(([k,v])=>`<div>${esc(k)} <span style="display:inline-block;background:#16794c;color:#fff;padding:2px 6px;width:${Math.round(220*v/m)}px">${v}</span></div>`).join('');}
+async function live(){
+ if(!devices.length){document.getElementById('liveview').innerHTML='<p class=mut>Scan first — live view appears automatically after scan.</p>';return;}
+ try{
+  const r=await fetch('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})});
+  const s=await r.json();window._live=s;
+  document.getElementById('liveview').innerHTML=
+   `<div class=grid><div class=stat><b>${s.online}/${s.total}</b>devices online</div>`+
+   `<div class=stat><b>${esc(s.gateway||'-')}</b>gateway</div>`+
+   `<div class=stat><b>${esc((s.generated||'').replace('T',' ').slice(0,19))}</b>last refresh (UTC)</div></div>`+
+   bars(s.by_category)+
+   '<table><tr><th>Status</th><th>IP</th><th>Category</th><th>Type</th><th>Latency ms</th><th>Activity</th></tr>'+
+   s.nodes.map(n=>`<tr><td><span class="pill ${n.online?'up':'down'}">${n.online?'UP':'DOWN'}</span></td><td>${esc(n.ip)}</td><td>${esc(n.category)}</td><td>${esc(n.type)}</td><td>${n.latency_ms??'-'}</td><td>${esc(n.activity_hint)}</td></tr>`).join('')+'</table><p class=mut>'+esc(s.note)+'</p>';
+  document.getElementById('dashboard').innerHTML='<h2>Dashboard</h2>'+bars(s.by_category);
+ }catch(e){document.getElementById('liveview').innerHTML='<span class=risk>Live view failed: '+esc(e.message)+'</span>';}
+}
+async function netwatch(){
+ if(!devices.length)return;
+ try{
+  const s=await (await fetch('/api/netwatch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})})).json();
+  window._netwatch=s;
+  document.getElementById('netwatchout').innerHTML=
+   `<p><b>${s.online}/${s.total} UP</b> · checked ${esc((s.generated||'').replace('T',' ').slice(0,19))} UTC</p>`+
+   '<table><tr><th>Status</th><th>IP</th><th>Type</th><th>Since (UTC)</th><th>Uptime</th><th>Changes</th></tr>'+
+   s.nodes.map(n=>`<tr><td><span class="pill ${n.online?'up':'down'}">${n.status}</span></td><td>${esc(n.ip)}</td><td>${esc(n.type||'')}</td><td>${esc((n.since||'').replace('T',' ').slice(0,19))}</td><td>${n.uptime_pct}%</td><td>${n.transitions}</td></tr>`).join('')+'</table>'+
+   '<h4>Event log</h4><ul>'+((s.event_log||[]).map(e=>`<li>${esc((e.time||'').replace('T',' ').slice(0,19))} <b>${esc(e.ip)}</b> <span class="pill ${e.event==='up'?'up':'down'}">${esc(e.event.toUpperCase())}</span> ${esc(e.detail)}</li>`).join('')||'<li>No events yet</li>')+'</ul><p class=mut>'+esc(s.note)+'</p>';
+ }catch(e){document.getElementById('netwatchout').innerHTML='<span class=risk>NetWatch failed: '+esc(e.message)+'</span>';}
+}
+function liveTimer(){clearInterval(liveInt);if(document.getElementById('liveauto').checked){liveInt=setInterval(()=>{live();netwatch();},10000);}}
+function renderPackets(){
+ const q=(document.getElementById('pktfilter').value||'').toLowerCase();
+ const rows=(window._packets||[]).filter(r=>!q||JSON.stringify(r).toLowerCase().includes(q));
+ document.getElementById('pktout').innerHTML=
+  `<p><b>${rows.length}</b> packet/flow rows${q?' (filtered)':''} · header metadata only</p>`+
+  '<div class=pktwrap><table><tr><th>No.</th><th>Time (UTC)</th><th>Source</th><th>Destination</th><th>Proto</th><th>Src port</th><th>Dst port</th><th>Len</th><th>App</th><th>Info</th></tr>'+
+  rows.slice(0,500).map(r=>`<tr class="${r.dst_port===53?'dns':String(r.proto).toLowerCase()}"><td>${r.no}</td><td>${esc((r.time||'').replace('T',' ').slice(11,19))}</td><td>${esc(r.src)}</td><td>${esc(r.dst)}</td><td>${esc(r.proto)}</td><td>${r.src_port||''}</td><td>${r.dst_port||''}</td><td>${r.len}</td><td>${esc(r.app||'')}</td><td>${esc(r.info||'')}</td></tr>`).join('')+
+  '</table></div>'+(rows.length>500?'<p class=mut>Showing first 500 rows — filter to narrow down.</p>':'');
+}
+function setPackets(rows){window._packets=rows||[];renderPackets();}
+async function osint(){
+ const targets=document.getElementById('osinttargets').value;
+ document.getElementById('osintout').textContent='Enriching…';
+ const s=await (await fetch('/api/osint',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets,online:document.getElementById('osintonline').checked})})).json();
+ window._osint=s;
+ document.getElementById('osintout').innerHTML='<table><tr><th>Target</th><th>IP</th><th>Scope</th><th>Reverse DNS</th><th>ASN</th><th>Org / ISP</th><th>Country</th><th>City</th></tr>'+
+  (s.results||[]).map(r=>`<tr><td>${esc(r.target)}</td><td>${esc(r.ip)}</td><td>${esc(r.scope)}</td><td>${esc(r.reverse_dns||'-')}</td><td>${esc(r.asn||'-')}</td><td>${esc(r.org||r.isp||'-')}</td><td>${esc(r.country||'-')}</td><td>${esc(r.city||'-')}</td></tr>`).join('')+'</table><p class=mut>'+esc(s.note||'')+'</p>';
+}
+function osintFromPackets(){
+ const dsts=[...new Set((window._packets||[]).map(r=>r.dst).filter(Boolean))].slice(0,30);
+ if(!dsts.length){alert('No packets yet — capture packets or run deep audit first.');return;}
+ document.getElementById('osinttargets').value=dsts.join(', ');osint();
+}
+function showHoneypot(s){
+ window._honeypot=s;
+ document.getElementById('honeypotout').innerHTML=
+  `<p><span class="pill ${s.running?'up':'down'}">${s.running?'RUNNING':'STOPPED'}</span> ports: ${esc((s.ports||[]).join(', ')||'-')} · alerts: <b>${s.alert_count||0}</b>${s.started?' · since '+esc(s.started.replace('T',' ').slice(0,19))+' UTC':''}</p>`+
+  ((s.errors||[]).length?'<div class=alert>'+s.errors.map(esc).join('<br>')+'</div>':'')+
+  ((s.alerts||[]).map(a=>`<div class=alert>🚨 <b>${esc(a.src_ip)}</b> → honeypot port ${a.dst_port} (${esc(a.service)}) at ${esc((a.time||'').replace('T',' ').slice(0,19))} UTC<br>${esc(a.detail)}</div>`).join('')||'<p class=mut>No honeypot hits yet. Nothing legitimate should touch these ports.</p>')+
+  '<p class=mut>'+esc(s.note||'')+'</p>';
+}
+async function honeypotStart(){
+ if(!document.getElementById('hpconsent').checked||!document.getElementById('hpowner').value){alert('Honeypot consent + owner required');return;}
+ const ports=document.getElementById('hpports').value.split(/[,\s]+/).filter(Boolean).map(Number);
+ const s=await (await fetch('/api/honeypot/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent_owner:document.getElementById('hpowner').value,ports})})).json();
+ if(s.error&&!s.running){document.getElementById('honeypotout').innerHTML='<div class=alert>'+esc(s.error)+'</div>';return;}
+ showHoneypot(s);
+}
+async function honeypotStop(){showHoneypot(await (await fetch('/api/honeypot/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json());}
+async function honeypotStatus(){showHoneypot(await (await fetch('/api/honeypot/status',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json());}
 async function apptest(){document.getElementById('appout').textContent='Testing…';
  const s=await (await fetch('/api/app-test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
  document.getElementById('appout').innerHTML='<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>DNS ms</th><th>TCP ms</th><th>Quality</th></tr>'+
  s.results.map(r=>`<tr><td>${r.app}</td><td>${r.host}</td><td>${r.reachable?'✅':'❌'}</td><td>${r.dns_ms??'-'}</td><td>${r.tcp_ms??'-'}</td><td>${r.quality}</td></tr>`).join('')+'</table><p>'+s.note+'</p>';window._app=s;}
-function showflow(s){window._flow=s.analysis||s;const a=window._flow;
+function showflow(s){window._flow=s.analysis||s;const a=window._flow;setPackets(s.packets||a.packet_table||[]);
  document.getElementById('flowout').innerHTML='<p>'+(s.method||'analysis')+' · flows '+a.flows+'</p>'+bars(Object.fromEntries((a.per_app||[]).map(d=>[d.name,Math.max(1,Math.round(d.mb*10))])))+
  '<table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(a.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table>'+
  '<ul>'+(a.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul>'+
@@ -2211,7 +2336,7 @@ async function deepaudit(){
   netflow:{enabled:document.getElementById('dnf').checked,port:+document.getElementById('dnfport').value,duration:+document.getElementById('dnfdur').value}};
  document.getElementById('dpass').value='';
  const s=await (await fetch('/api/deep-audit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
- window._deep=s; window._flow=s.flow_analysis;
+ window._deep=s; window._flow=s.flow_analysis; if(s.flow_analysis&&s.flow_analysis.packet_table)setPackets(s.flow_analysis.packet_table);
  document.getElementById('deepout').innerHTML=(s.sections||[]).map(sec=>'<h3>'+sec.title+'</h3><ul>'+sec.findings.map(x=>'<li>'+x+'</li>').join('')+'</ul>'+(sec.needs_enabling.length?'<b>Needs enabling:</b><ul>'+sec.needs_enabling.map(x=>'<li>'+x+'</li>').join('')+'</ul>':'')).join('')+
  '<h3>All-device traffic</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(s.flow_analysis.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table><ul>'+(s.flow_analysis.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul><p>'+s.privacy+'</p>';
 }
@@ -2220,7 +2345,7 @@ async function report(){
  const fill=document.getElementById('fill'),msg=document.getElementById('msg');
  fill.style.width='30%';msg.textContent='30% — scoring 28 enterprise modules…';
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null})});
+  body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null,netwatch:window._netwatch||null,osint:window._osint||null,honeypot:window._honeypot||null,live_view:window._live||null})});
  fill.style.width='100%';msg.textContent='100% — report ready';
  document.getElementById('out').innerHTML=await r.text();
 }
@@ -2286,6 +2411,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(result))
             elif self.path == "/api/live":
                 self._send(json.dumps(live_snapshot(body.get("devices",[]))))
+            elif self.path == "/api/netwatch":
+                if body.get("reset"): NETWATCH_STATE.clear()
+                self._send(json.dumps(netwatch_snapshot(body.get("devices",[]),
+                    state=NETWATCH_STATE, probe_fn=_tcp_latency, arp=arp_table())))
+            elif self.path == "/api/osint":
+                self._send(json.dumps(osint_enrich(body.get("targets",[]),
+                    online=bool(body.get("online")), cache=OSINT_CACHE)))
+            elif self.path == "/api/honeypot/start":
+                self._send(json.dumps(HONEYPOT.start(body.get("ports"),
+                    consent_owner=body.get("consent_owner",""))))
+            elif self.path == "/api/honeypot/stop":
+                self._send(json.dumps(HONEYPOT.stop()))
+            elif self.path == "/api/honeypot/status":
+                self._send(json.dumps(HONEYPOT.status()))
             elif self.path == "/api/app-test":
                 self._send(json.dumps(app_usage_test()))
             elif self.path == "/api/flow-collect":
@@ -2303,7 +2442,7 @@ class Handler(BaseHTTPRequestHandler):
                 res=sentinel_section(body.get("devices",[]),{},{"sentinel_answers":body.get("sentinel_answers")}) or {"findings":[],"overall_score":0,"rating":"-","audit_coverage":0}
                 self._send(json.dumps({"answer":analyst_ask(body.get("question",""),res) if analyst_ask else "analyst unavailable","sentinel":res}))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access"),"sentinel_answers":body.get("sentinel_answers")})
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access"),"sentinel_answers":body.get("sentinel_answers"),"netwatch":body.get("netwatch"),"osint":body.get("osint"),"honeypot":body.get("honeypot") or HONEYPOT.status(),"live_view":body.get("live_view")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -2348,8 +2487,48 @@ def main(argv=None):
     pask = sub.add_parser("ask", help="AI analyst Bangla/English Q&A (demo data)")
     pask.add_argument("question")
     pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
+    pnw = sub.add_parser("netwatch", help="NetWatch up/down monitor for a private subnet")
+    pnw.add_argument("--authorized",action="store_true"); pnw.add_argument("--cidr",default="")
+    pnw.add_argument("--interval",type=int,default=10); pnw.add_argument("--checks",type=int,default=3)
+    pos = sub.add_parser("osint", help="reverse DNS + optional ASN/org enrichment")
+    pos.add_argument("targets",nargs="+"); pos.add_argument("--online",action="store_true",
+        help="send public IPs to ipapi.co for ASN/org/country")
+    php = sub.add_parser("honeypot", help="decoy-port honeypot on this PC (consent required)")
+    php.add_argument("--authorized",action="store_true"); php.add_argument("--consent-owner",required=True)
+    php.add_argument("--ports",default="2222,2323,8081,33890"); php.add_argument("--duration",type=int,default=60)
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
+    if a.cmd == "osint":
+        print(json.dumps(osint_enrich(a.targets, online=a.online), indent=2)); return 0
+    if a.cmd in ("netwatch","honeypot") and not a.authorized:
+        print("Refusing: pass --authorized only for networks you own / may assess."); return 2
+    if a.cmd == "honeypot":
+        ports=[int(x) for x in a.ports.replace(" ",",").split(",") if x]
+        res=HONEYPOT.start(ports, consent_owner=a.consent_owner)
+        print(json.dumps(res, indent=2))
+        if not res.get("ok"): return 2
+        try:
+            end=time.time()+max(1,a.duration)
+            seen=0
+            while time.time()<end:
+                time.sleep(1)
+                st=HONEYPOT.status()
+                if st["alert_count"]>seen:
+                    seen=st["alert_count"]
+                    print("ALERT:", json.dumps(st["alerts"][0]))
+        except KeyboardInterrupt: pass
+        print(json.dumps(HONEYPOT.stop(), indent=2)); return 0
+    if a.cmd == "netwatch":
+        cidr=a.cidr or (local_ip().rsplit(".",1)[0] + ".0/24")
+        devices=discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
+        print()
+        for i in range(max(1,a.checks)):
+            snap=netwatch_snapshot(devices, state=NETWATCH_STATE,
+                probe_fn=_tcp_latency, arp=arp_table())
+            print(f"check {i+1}: {snap['online']}/{snap['total']} UP")
+            for e in snap["events"]: print(" ", e["time"], e["ip"], e["event"].upper())
+            if i+1<a.checks: time.sleep(max(1,a.interval))
+        return 0
     if a.cmd == "flow-analyze":
         print(json.dumps(analyze_flows(load_flows(a.file)), indent=2)); return 0
     if a.cmd == "flow-collect":
