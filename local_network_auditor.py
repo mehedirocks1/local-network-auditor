@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v3.0.0 — authorized defensive LAN audit.
+"""Local Network Auditor v3.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -505,9 +505,10 @@ def mikrotik_fallback_audit(ip, username="", password="", open_ports=None,
 
 
 # ---------------- v3: live view, app usage test, generic login, missing infra ----------------
-APP_ENDPOINTS = [("WhatsApp","www.whatsapp.com"),("WhatsApp Web","web.whatsapp.com"),
- ("YouTube","www.youtube.com"),("Facebook","www.facebook.com"),
- ("Google","www.google.com"),("Microsoft 365","www.office.com")]
+APP_ENDPOINTS = [("WhatsApp",["web.whatsapp.com","mmg.whatsapp.net","www.whatsapp.com"]),
+ ("YouTube",["www.youtube.com","i.ytimg.com"]),
+ ("Facebook",["www.facebook.com","graph.facebook.com"]),
+ ("Google",["www.google.com"]),("Microsoft 365",["www.office.com","outlook.office365.com"])]
 INFRA_EXPECTED = [("firewall","Dedicated firewall"),("router","Router/gateway"),
  ("switch","Managed switch"),("endpoint","Endpoint protection (EDR/AV)"),
  ("nas","NAS / backup storage"),("cctv","CCTV camera/NVR")]
@@ -542,32 +543,73 @@ def missing_infrastructure(devices, answers=None, endpoint_local=None):
                      f"{label}: NOT detected on this network — missing or not visible from audit PC")})
     return out
 
-def app_usage_test(endpoints=None, resolver=None, connector=None, timeout=4):
-    """Reachability + latency to official app endpoints (DNS + TCP 443).
-    This tests whether WhatsApp/YouTube/Facebook CAN be used and how fast
-    the connection starts. It does NOT measure anyone's usage volume,
-    read messages, or capture packets."""
+
+def _https_probe(host, timeout=4):
+    """HTTPS fallback: TLS handshake + HEAD. Any HTTP status = reachable."""
+    t=time.time()
+    ctx=ssl.create_default_context()
+    with socket.create_connection((host,443),timeout=timeout) as raw:
+        with ctx.wrap_socket(raw,server_hostname=host) as tls:
+            tls.sendall(("HEAD / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n").encode())
+            data=tls.recv(256)
+    if not data.startswith(b"HTTP/"): raise OSError("no HTTP response")
+    return round((time.time()-t)*1000,1)
+
+def app_usage_test(endpoints=None, resolver=None, connector=None, timeout=4, https_fn=None):
+    """Reachability + latency to official app endpoints, auto-run in reports.
+    Per app tries each host: DNS, then TCP 443, then HTTPS HEAD fallback
+    (covers networks where plain TCP to the resolved IP is filtered but
+    HTTPS via SNI/hostname works, e.g. WhatsApp). Reachable if ANY host
+    works. Does NOT measure usage volume or read messages."""
     resolver=resolver or (lambda h: socket.gethostbyname(h))
     def default_connector(ip,port):
         t=time.time()
         with socket.create_connection((ip,port),timeout=timeout): pass
         return round((time.time()-t)*1000,1)
     connector=connector or default_connector
-    results=[]
-    for name,host in (endpoints or APP_ENDPOINTS):
-        row={"app":name,"host":host,"dns_ok":False,"reachable":False,
-             "dns_ms":None,"tcp_ms":None,"quality":"blocked/unreachable"}
-        try:
-            t=time.time(); ip=resolver(host); row["dns_ms"]=round((time.time()-t)*1000,1)
-            row["dns_ok"]=True; row["resolved_ip"]=ip
-            row["tcp_ms"]=connector(ip,443); row["reachable"]=True
+    https_fn=https_fn or (lambda h: _https_probe(h,timeout=timeout))
+    def check_app(name,hosts):
+        if isinstance(hosts,str): hosts=[hosts]
+        details=[]; best=None
+        for host in hosts:
+            d={"host":host,"dns_ok":False,"reachable":False,"dns_ms":None,
+               "tcp_ms":None,"https_ms":None,"method":None}
+            try:
+                t=time.time(); ip=resolver(host)
+                d["dns_ms"]=round((time.time()-t)*1000,1); d["dns_ok"]=True
+                d["resolved_ip"]=ip
+                try:
+                    d["tcp_ms"]=connector(ip,443); d["reachable"]=True; d["method"]="dns+tcp"
+                except Exception as e:
+                    d["tcp_error"]=type(e).__name__
+                    d["https_ms"]=https_fn(host); d["reachable"]=True
+                    d["method"]="https-fallback"; d["tcp_ms"]=d["https_ms"]
+            except Exception as e:
+                d["error"]=type(e).__name__
+            details.append(d)
+            if d["reachable"] and (best is None or (d["tcp_ms"] or 9e9)<(best["tcp_ms"] or 9e9)):
+                best=d
+        row={"app":name,"host":(best or details[0])["host"] if details else "",
+             "hosts":hosts,"endpoints":details,
+             "dns_ok":any(d["dns_ok"] for d in details),
+             "reachable":bool(best),
+             "dns_ms":best["dns_ms"] if best else (details[0]["dns_ms"] if details else None),
+             "tcp_ms":best["tcp_ms"] if best else None,
+             "method":best["method"] if best else None,
+             "quality":"blocked/unreachable"}
+        if best:
             ms=row["tcp_ms"]
             row["quality"]="excellent" if ms<80 else "good" if ms<200 else "slow" if ms<500 else "very slow"
-        except Exception as e:
-            row["error"]=type(e).__name__
-        results.append(row)
+            if best.get("resolved_ip"): row["resolved_ip"]=best["resolved_ip"]
+        else:
+            row["error"]="; ".join(f"{d['host']}:{d.get('error') or d.get('tcp_error','unreachable')}" for d in details)
+        return row
+    items=list(endpoints or APP_ENDPOINTS)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1,len(items))) as ex:
+        results=list(ex.map(lambda kv: check_app(kv[0],kv[1]), items))
     return {"results":results,"tested_at":datetime.now(timezone.utc).isoformat(),
-      "note":"DNS+TCP latency to official endpoints only; no packet capture, no usage volume, no message content."}
+      "auto_run":True,
+      "note":"Auto-run during audit: DNS + TCP 443 per official endpoint, HTTPS fallback if TCP fails. Reachable if any endpoint works. no packet capture, no usage volume, no message content."}
 
 def _tcp_latency(ip,port,timeout=1.5):
     t=time.time()
@@ -860,20 +902,62 @@ def score(answers):
     grade = "A" if pct>=90 else "B" if pct>=75 else "C" if pct>=60 else "D" if pct>=40 else "F"
     return pct, grade, missing
 
+def remediation_roadmap(missing=None, devices=None, app_usage=None, protocol=None):
+    """Always generated, even for partial/empty audits."""
+    missing=missing or []
+    titles=[m.get("title","") for m in missing]
+    def pick(keys, fallback):
+        out=[f"{m['title']}: {m['fix']}" for m in missing
+             if any(k in (m.get("id","")+" "+m.get("title","")).lower() for k in keys)]
+        return out or fallback
+    d7=pick(["default","mfa","smb","remote","wifi"],
+        ["Disable Telnet/FTP/SMBv1, change default passwords, MFA on admin/remote access",
+         "Block SMB 445/RDP between workstations"])
+    d30=pick(["vlan","edr","endpoint","patch","snmp","tls","laps","host_firewall","backup"],
+        ["VLAN segmentation + host firewall, EDR on 100% endpoints",
+         "Patching SLA, SNMPv3/TLS 1.2+, LAPS, tested backups"])
+    d90=pick(["nac","logging","ir_plan","training","asset","vuln","segmentation"],
+        ["802.1X/NAC, central logging/SIEM, incident-response tabletop",
+         "Re-audit and track findings to closure"])
+    blocked=[r["app"] for r in (app_usage or {}).get("results",[]) if not r.get("reachable")]
+    if blocked:
+        d7=d7+[f"Investigate blocked/unreachable apps ({', '.join(blocked)}): check DNS filtering, firewall egress 443 and ISP routing"]
+    if protocol:
+        d7=d7+[f"Fix {len(protocol)} protocol finding(s) in this report (clear-text/legacy services first)"]
+    return {"7_days":d7,"30_days":d30,"90_days":d90,
+            "missing_controls_count":len(missing),
+            "note":"Generated for every report, including partial audits."}
+
+
 def build_report(devices, answers, extra=None):
     pct, grade, missing = score(answers)
     gw, dns = gateway_dns()
     extra = extra or {}
+    app_usage = extra.get("app_usage")
+    if app_usage is None and not extra.get("skip_app_test"):
+        try:
+            app_usage = app_usage_test(
+                endpoints=extra.get("app_endpoints"),
+                resolver=extra.get("app_resolver"),
+                connector=extra.get("app_connector"),
+                https_fn=extra.get("app_https_fn"),
+                timeout=extra.get("app_timeout",4))
+        except Exception as e:  # never fail the report
+            app_usage = {"results":[],"tested_at":datetime.now(timezone.utc).isoformat(),
+                         "auto_run":True,"error":type(e).__name__,
+                         "note":"App usage test attempted automatically but failed; check DNS/egress and re-run."}
+    proto = protocol_findings(devices, answers,
+          extra.get("tls_results"), extra.get("snmp_results"))
     return {"tool":"Local Network Auditor","version":VERSION,
       "brand":"Infrizo IT Solutions","license":check_license(extra.get("license_key")),
       "lateral_movement":lateral_movement_risk(devices, answers),
       "worm_propagation":worm_propagation_risk(devices, answers),
-      "protocol_findings":protocol_findings(devices, answers,
-          extra.get("tls_results"), extra.get("snmp_results")),
+      "protocol_findings":proto,
       "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
       "login_checks":extra.get("login_checks",[]),
       "missing_infrastructure":missing_infrastructure(devices,answers,extra.get("endpoint_local")),
-      "app_usage":extra.get("app_usage"),"live_view":extra.get("live_view"),
+      "app_usage":app_usage,
+      "remediation_roadmap":remediation_roadmap(missing,devices,app_usage,proto),"live_view":extra.get("live_view"),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
@@ -944,13 +1028,11 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 <h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul>
 <h2>Infrastructure present / missing</h2><ul>{''.join(f"<li>{html.escape(x['finding'])}</li>" for x in rep.get('missing_infrastructure',[]))}</ul>
 <h2>App usage test (WhatsApp/YouTube/Facebook reachability)</h2>
-<p>{html.escape((rep.get('app_usage') or {}).get('note','Not run — use App test in dashboard.'))}</p>
-<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>TCP ms</th><th>Quality</th></tr>
-{''.join(f"<tr><td>{html.escape(r['app'])}</td><td>{html.escape(r['host'])}</td><td>{r['reachable']}</td><td>{r['tcp_ms']}</td><td>{html.escape(r['quality'])}</td></tr>" for r in (rep.get('app_usage') or {}).get('results',[]))}</table>
+<p>{html.escape((rep.get('app_usage') or {}).get('note','App test auto-run attempted; no results — check DNS/egress.'))}</p>
+<table><tr><th>App</th><th>Host</th><th>Reachable</th><th>TCP ms</th><th>Method</th><th>Quality</th></tr>
+{''.join(f"<tr><td>{html.escape(r['app'])}</td><td>{html.escape(r['host'])}</td><td>{r['reachable']}</td><td>{r['tcp_ms']}</td><td>{html.escape(str(r.get('method') or '-'))}</td><td>{html.escape(r['quality'])}</td></tr>" for r in (rep.get('app_usage') or {}).get('results',[]))}</table>
 <h2>Remediation roadmap</h2>
-<ol><li><b>7 days:</b> disable Telnet/FTP/SMBv1, change defaults, MFA on admin/remote, block 445/RDP between workstations.</li>
-<li><b>30 days:</b> VLAN segmentation + host firewall, EDR 100%, patching SLA, SNMPv3/TLS1.2+, LAPS.</li>
-<li><b>90 days:</b> 802.1X/NAC, central logging/SIEM, tested 3-2-1 restore, IR tabletop, re-audit.</li></ol>
+{''.join(f"<h3>{label}</h3><ul>"+"".join(f"<li>{html.escape(x)}</li>" for x in (rep.get('remediation_roadmap') or remediation_roadmap(rep.get('missing_controls',[]),rep.get('devices',[]),rep.get('app_usage'),rep.get('protocol_findings',[]))).get(key,[]))+"</ul>" for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")))}
 <footer><small>Authorized defensive audit only. Aligned with CISA Cybersecurity Performance Goals.
 Prepared with Infrizo IT Solutions — infrizo.com</small></footer></body></html>"""
 
@@ -981,8 +1063,14 @@ def report_pdf(rep):
               for d in rep["devices"]] or [" - none found"]
     lines += ["", "Missing controls (CISA-aligned):"]
     lines += [f" - {m['title']} ({m['status']}): {m['fix']}" for m in rep["missing_controls"]] or [" - none"]
-    lines += ["", "Roadmap: 7d disable clear-text/SMBv1 + MFA; 30d VLAN/EDR/patching;",
-              "90d 802.1X, SIEM, tested restore, re-audit.",
+    lines += ["", "App usage test (auto-run):"]
+    lines += [f" - {r['app']} {r['host']} reachable={r['reachable']} {r['tcp_ms']}ms {r.get('method') or ''} {r['quality']}"
+              for r in (rep.get("app_usage") or {}).get("results",[])] or [" - attempted, no results (check DNS/egress)"]
+    rm = rep.get("remediation_roadmap") or remediation_roadmap(rep.get("missing_controls",[]))
+    lines += ["", "Remediation roadmap:"]
+    for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")):
+        lines += [f" {label}:"] + [f"  - {x}" for x in rm.get(key,[])] or [f" {label}: maintain and re-audit"]
+    lines += [
               "Authorized defensive audit only. Infrizo IT Solutions - infrizo.com"]
     # wrap
     wrapped = []
@@ -1194,7 +1282,7 @@ def main(argv=None):
             p.add_argument("--json", default=""); p.add_argument("--pdf", default="")
             p.add_argument("--deep-protocols", action="store_true",
                 help="TLS version + SNMP v1/v2c checks on discovered devices")
-            p.add_argument("--license-key", default="")
+            p.add_argument("--license-key", default=""); p.add_argument("--no-app-test", action="store_true", help="skip auto app usage test")
     pm = sub.add_parser("mikrotik-check", help="partial MikroTik audit, REST optional")
     pm.add_argument("--authorized", action="store_true")
     pm.add_argument("--ip", required=True); pm.add_argument("--username", default="")
@@ -1233,7 +1321,7 @@ def main(argv=None):
     elif a.cmd == "audit":
         answers = json.load(open(a.answers)) if a.answers else {}
         devices = discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
-        extra = {"license_key": a.license_key}
+        extra = {"license_key": a.license_key, "skip_app_test": a.no_app_test}
         if a.deep_protocols:
             tls_r, snmp_r = deep_protocol_scan(devices)
             extra.update(tls_results=tls_r, snmp_results=snmp_r)

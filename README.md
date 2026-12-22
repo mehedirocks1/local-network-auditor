@@ -105,3 +105,9 @@ MIT License (Community edition).
 - **Login check for every detected type**: firewall/MikroTik, router, managed switch, NAS, CCTV/NVR, endpoint/host — read-only, credentials memory-only, never stored/logged. Partial report if REST/SSH unavailable.
 - **Missing infrastructure report**: firewall, router, switch, endpoint protection, NAS/backup, CCTV — detected vs **NOT detected** in dashboard report HTML/PDF.
 - Dashboard category charts in web UI.
+
+## v3.1.0 — App test auto-run + roadmap fix
+- App usage test now **auto-runs during every audit/report** (web, CLI, PDF/HTML/JSON) — no manual dashboard step needed (`--no-app-test` to skip).
+- WhatsApp checks `web.whatsapp.com`, `mmg.whatsapp.net`, `www.whatsapp.com`; reachable if any endpoint works.
+- Per endpoint: DNS → TCP 443 → **HTTPS HEAD fallback** if TCP is filtered.
+- Remediation roadmap (7/30/90 days) is always generated, including partial/empty audits, in HTML, PDF and JSON.

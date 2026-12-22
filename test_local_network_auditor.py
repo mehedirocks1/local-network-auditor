@@ -182,3 +182,44 @@ class V3Tests(unittest.TestCase):
             req=urllib.request.Request(base+"/api/live",data=json.dumps({"devices":self.DEVS}).encode(),headers={"Content-Type":"application/json"})
             s=json.loads(urllib.request.urlopen(req,timeout=10).read()); self.assertEqual(s["total"],2)
         finally: srv.shutdown()
+
+class V31Tests(unittest.TestCase):
+    def test_whatsapp_endpoints_and_https_fallback(self):
+        hosts=dict(m.APP_ENDPOINTS)["WhatsApp"]
+        self.assertIn("web.whatsapp.com",hosts); self.assertIn("mmg.whatsapp.net",hosts)
+        def conn(ip,p): raise OSError("tcp filtered")
+        r=m.app_usage_test(endpoints=[("WhatsApp",hosts)],
+            resolver=lambda h:"1.2.3.4",connector=conn,https_fn=lambda h:55.0)
+        row=r["results"][0]
+        self.assertTrue(row["reachable"]); self.assertEqual(row["method"],"https-fallback")
+        self.assertEqual(row["quality"],"excellent"); self.assertTrue(r["auto_run"])
+    def test_app_any_endpoint_wins(self):
+        def res(h):
+            if h=="web.whatsapp.com": raise OSError()
+            return "1.2.3.4"
+        r=m.app_usage_test(endpoints=[("WhatsApp",["web.whatsapp.com","mmg.whatsapp.net"])],
+            resolver=res,connector=lambda i,p:30.0,https_fn=lambda h:99.0)
+        self.assertTrue(r["results"][0]["reachable"])
+        self.assertEqual(r["results"][0]["host"],"mmg.whatsapp.net")
+    def test_report_auto_runs_app_and_roadmap_partial(self):
+        rep=m.build_report([],{},extra={
+            "app_resolver":lambda h:"1.2.3.4",
+            "app_connector":lambda i,p:25.0})
+        self.assertTrue(rep["app_usage"]["auto_run"])
+        self.assertTrue(all(x["reachable"] for x in rep["app_usage"]["results"]))
+        self.assertEqual(rep["app_usage"]["results"][0]["app"],"WhatsApp")
+        rm=rep["remediation_roadmap"]
+        for k in ("7_days","30_days","90_days"): self.assertTrue(rm[k],k)
+        page=m.report_html(rep)
+        self.assertIn("Remediation roadmap",page); self.assertIn("7 days",page)
+        self.assertIn("web.whatsapp.com",page); self.assertNotIn("Not run",page)
+        pdf=m.report_pdf(rep); self.assertTrue(pdf.startswith(b"%PDF"))
+    def test_roadmap_even_when_all_yes_and_app_blocked(self):
+        answers={c[0]:"yes" for c in m.CONTROLS}
+        rep=m.build_report([],answers,extra={
+            "app_resolver":lambda h:(_ for _ in ()).throw(OSError()),
+            "app_https_fn":lambda h:(_ for _ in ()).throw(OSError())})
+        self.assertFalse(rep["app_usage"]["results"][0]["reachable"])
+        rm=rep["remediation_roadmap"]
+        for k in ("7_days","30_days","90_days"): self.assertTrue(rm[k],k)
+        self.assertIn("WhatsApp", " ".join(rm["7_days"]))
