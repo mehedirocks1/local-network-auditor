@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "6.0.0"
+VERSION = "7.0.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -2083,14 +2083,56 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 .stat{background:#f4f8fc;border:1px solid var(--line);border-radius:12px;padding:.8rem}
 .stat b{font-size:1.35rem;color:var(--navy);display:block}
 .guide{background:#fff8e6;border:1.5px solid #e6b800;border-radius:12px;padding:1rem 1.2rem;margin:.8rem 0}
-#msg{font-weight:600;color:var(--navy)}footer{max-width:1080px;margin:0 auto 2rem;padding:0 1rem;color:var(--mut);font-size:.85rem}
+#msg{font-weight:600;color:var(--navy)}
+/* v7 step-by-step wizard */
+.stepper{display:flex;gap:.4rem;flex-wrap:wrap;margin:.4rem 0 0}
+.stepdot{flex:1;min-width:118px;background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:.6rem .7rem;cursor:pointer;transition:all .35s;color:var(--mut);font-weight:600;font-size:.86rem;text-align:left}
+.stepdot .n{display:inline-flex;width:26px;height:26px;border-radius:50%;background:#dde6f0;color:var(--navy);align-items:center;justify-content:center;margin-right:.45rem;transition:all .35s;font-weight:800}
+.stepdot.active{border-color:var(--blue);color:var(--navy);box-shadow:0 6px 18px #0f6cbd2e;transform:translateY(-2px)}
+.stepdot.active .n{background:var(--blue);color:#fff;animation:pulse 1.6s infinite}
+.stepdot.done{border-color:var(--green);color:var(--green)}
+.stepdot.done .n{background:var(--green);color:#fff}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #0f6cbd55}70%{box-shadow:0 0 0 9px #0f6cbd00}100%{box-shadow:0 0 0 0 #0f6cbd00}}
+.wtrack{height:8px;background:#dde6f0;border-radius:6px;overflow:hidden;margin:.7rem 0 0}
+.wfill{height:100%;width:20%;border-radius:6px;background:linear-gradient(90deg,#0f6cbd,#16794c);transition:width .6s cubic-bezier(.22,1,.36,1)}
+.wstep{display:none}
+.wstep.active{display:block;animation:stepIn .55s cubic-bezier(.22,1,.36,1)}
+.wstep.active section.card,.wstep.active>h2{animation:cardIn .6s cubic-bezier(.22,1,.36,1) both}
+.wstep.active section.card:nth-of-type(2){animation-delay:.08s}
+.wstep.active section.card:nth-of-type(3){animation-delay:.16s}
+.wstep.active section.card:nth-of-type(4){animation-delay:.24s}
+@keyframes stepIn{from{opacity:0;transform:translateX(46px)}to{opacity:1;transform:none}}
+@keyframes cardIn{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
+.wnav{display:flex;justify-content:space-between;gap:.6rem;margin:1.1rem 0;flex-wrap:wrap}
+.wnav .next{background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1rem;padding:.75rem 1.5rem;border-radius:11px;box-shadow:0 6px 16px #16794c33;transition:transform .2s}
+.wnav .next:hover{transform:translateY(-2px)}
+.fill{background:linear-gradient(90deg,#0f6cbd,#17a2b8,#16794c);background-size:200% 100%;animation:shimmer 1.4s linear infinite}
+@keyframes shimmer{to{background-position:-200% 0}}
+.radar{display:none;width:54px;height:54px;border-radius:50%;margin:.4rem auto;position:relative;background:radial-gradient(circle,#16794c22 0 30%,transparent 31%),conic-gradient(from 0deg,#16794caa,#16794c00 90deg);border:2px solid #16794c66;animation:sweep 1.5s linear infinite}
+.radar.on{display:block}
+@keyframes sweep{to{transform:rotate(360deg)}}
+.qcard{background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:1.4rem;box-shadow:0 8px 26px #0b1f3a17;animation:qIn .45s cubic-bezier(.22,1,.36,1)}
+@keyframes qIn{from{opacity:0;transform:translateX(38px) scale(.985)}to{opacity:1;transform:none}}
+.qgroup{color:var(--blue);font-weight:800;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase}
+.qtext{font-size:1.28rem;font-weight:700;color:var(--navy);margin:.55rem 0 1.1rem;line-height:1.45}
+.qopts{display:flex;gap:.6rem;flex-wrap:wrap}
+.qopt{background:#f4f8fc;color:var(--navy);border:2px solid var(--line);border-radius:12px;padding:.8rem 1.25rem;font-size:1rem;transition:all .2s}
+.qopt:hover{border-color:var(--blue);transform:translateY(-2px)}
+.qopt.sel{background:var(--green);border-color:var(--green);color:#fff;transform:scale(1.04)}
+.qbar{height:10px;background:#dde6f0;border-radius:6px;overflow:hidden;margin:.8rem 0}
+.qfill{height:100%;background:linear-gradient(90deg,#0f6cbd,#16794c);transition:width .5s cubic-bezier(.22,1,.36,1)}
+.donebadge{font-size:3rem;text-align:center;animation:pop .6s cubic-bezier(.22,1,.36,1)}
+@keyframes pop{0%{transform:scale(.3);opacity:0}70%{transform:scale(1.18)}100%{transform:scale(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}footer{max-width:1080px;margin:0 auto 2rem;padding:0 1rem;color:var(--mut);font-size:.85rem}
 </style></head>
 <body><header class=top><h1>Local Network Auditor<span class=badge>v__V__</span><span class=badge>Infrizo IT Solutions</span></h1>
 <p class=sub>Authorized audit of <b>your own</b> network only · credentials used once in memory, read-only — never stored or logged · metadata only, no message/call content</p></header>
 <main>
+<nav class=stepper id=stepper aria-label="Audit steps"></nav>
+<div class=wtrack><div class=wfill id=wfill></div></div>
+<div class=wstep id=step1>
 <section class=card>
-<h2>STEP 0 — Full network access (god-level authorized audit)</h2>
-<p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
+<h2>STEP 1 — Full network access (god-level authorized audit)</h2><p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
 <label><input type=checkbox id=dconsent> I own / am authorized to audit this network</label>
 <label>Owner/company <input id=downer placeholder="owner name"></label>
 <table><tr><th>Device</th><th>IP</th><th>Username</th><th>Password / API token</th></tr>
@@ -2121,27 +2163,34 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <button class=ghost onclick=installparamiko(this)>Install paramiko (SSH deep check)</button>
 <span id=paramikoout class=mut></span></details>
 <button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
-<section class=card><h2 style="margin-top:0">1. Scan network</h2>
+<div class=wnav><span></span><span><button class=ghost onclick="goStep(2,true)">Skip access (scan only)</button>
+<button class=next onclick=step1next()>Continue to scan →</button></span></div></div>
+<div class=wstep id=step2>
+<section class=card><h2 style="margin-top:0">STEP 2 — Scan network</h2>
 <label>Subnet <input id=cidr value="__CIDR__" size=18></label>
 <button id=scanbtn onclick=start()>1. Scan network</button>
 <span class=mut>Private subnet only, e.g. 192.168.13.0/24 — progress shows below.</span>
-<div class=bar><div class=fill id=fill></div></div><p id=msg></p>
+<div class=radar id=radar></div>
+<div class=bar><div class=fill id=fill></div></div><p id=msg>Press Scan — progress shows here, then live view opens automatically.</p>
 <div id=dashboard></div><div id=devices></div></section>
-<section class=card id=livecard><h2 style="margin-top:0">Live network view + NetWatch</h2>
+<div class=wnav><button class=ghost onclick=goStep(1)>← Back: access</button>
+<button class=next onclick=goStep(3)>Continue: live + packets →</button></div></div>
+<div class=wstep id=step3>
+<section class=card id=livecard><h2 style="margin-top:0">STEP 3 — Live network view + NetWatch</h2>
 <p class=mut>Auto-shows right after scan and refreshes every 10s: online devices, latency, UP/DOWN events. TCP response + ARP from this PC — a device that blocks TCP can show DOWN while still on.</p>
 <button onclick="live();netwatch()">Refresh now</button>
 <label><input type=checkbox id=liveauto checked onchange=liveTimer()> auto-refresh 10s</label>
 <div id=liveview><p class=mut>Run <b>1. Scan network</b> above — the live view and NetWatch appear here automatically.</p></div>
 <h3>NetWatch events (up / down)</h3><div id=netwatchout><p class=mut>No NetWatch checks yet.</p></div></section>
 <section class=card><h2 style="margin-top:0">Packet table — Wireshark-style (header metadata only)</h2>
-<p class=mut>Every packet/flow header: time, source, destination, protocol, port, length, app/info. <b>Payload, message and call content are never read or stored.</b> Byte-accurate with tshark/Wireshark installed, MikroTik conntrack/NetFlow from STEP 0, or netstat snapshots as fallback.</p>
+<p class=mut>Every packet/flow header: time, source, destination, protocol, port, length, app/info. <b>Payload, message and call content are never read or stored.</b> Byte-accurate with tshark/Wireshark installed, MikroTik conntrack/NetFlow from STEP 1, or netstat snapshots as fallback.</p>
 <label><input type=checkbox id=consent> Network owner authorized this audit</label>
 <label>Owner name <input id=owner placeholder="owner / company"></label>
 <label>Seconds <input id=flowdur type=number value=15 min=1 max=300 size=5></label><br>
 <button onclick=flowcollect()>▶ Capture packets (header only)</button>
 <button class=ghost onclick=flowdemo()>Demo packets</button>
 <label>Filter <input id=pktfilter placeholder="ip / app / port / proto" oninput=renderPackets()></label>
-<div id=pktout><p class=mut>No packets yet — capture above, run STEP 0 deep audit, or load the demo.</p></div>
+<div id=pktout><p class=mut>No packets yet — capture above, run STEP 1 deep audit, or load the demo.</p></div>
 <div id=flowout></div></section>
 <section class=card><h2 style="margin-top:0">OSINT enrichment</h2>
 <p class=mut>Reverse DNS for any IP/host. ASN / organisation / country lookup is <b>opt-in</b> — only the public IP is sent to ipapi.co; private LAN IPs are never sent.</p>
@@ -2159,14 +2208,27 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <button class=ghost onclick=honeypotStop()>Stop</button>
 <button class=ghost onclick=honeypotStatus()>Refresh alerts</button>
 <div id=honeypotout><p class=mut>Honeypot not running.</p></div></section>
-<h2>App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
-<button onclick=apptest()>Test apps</button><div id=appout></div>
+<section class=card><h2 style="margin-top:0">STEP 3b — App usage test</h2><p>WhatsApp / YouTube / Facebook DNS+TCP latency to official endpoints. No usage volume or message content.</p>
+<button onclick=apptest()>Test apps</button><div id=appout></div></section>
+<div class=wnav><button class=ghost onclick=goStep(2)>← Back: scan</button>
+<button class=next onclick=goStep(4)>Continue: questions →</button></div></div>
+<div class=wstep id=step4>
+<section class=card><h2 style="margin-top:0">STEP 4 — Data collection, one question at a time</h2>
+<p class=mut>Things that cannot be scanned + the 28 enterprise modules (Sentinel 2027). Answer one by one — tap an answer and the next question slides in. Skipped = NOT VERIFIED, never counted safe. You can skip the rest anytime.</p>
+<div id=qone></div>
+<details><summary>All questions at once (advanced)</summary>
+<h3>Things that cannot be scanned</h3><div id=quiz></div>
+<h3>Enterprise modules (Sentinel 2027) — 28 modules</h3><div id=modules></div></details></section>
+<div class=wnav><button class=ghost onclick=goStep(3)>← Back: live</button>
+<button class=next onclick=goStep(5)>Continue: report →</button></div></div>
+<div class=wstep id=step5>
+<section class=card><h2 style="margin-top:0">STEP 5 — Final report</h2>
+<p class=mut>Everything collected — access audit, scan, live/packets, answers — becomes one professional report: score, hop/worm risk, missing security, 7/30/90-day fix plan.</p>
 
-<h2>2. Things that cannot be scanned</h2><div id=quiz></div>
-<h2>2b. Enterprise modules (Sentinel 2027) — 28 modules</h2>
-<p>Access first (STEP 0), scan with progress (step 1), then answer what cannot be scanned. Unanswered = NOT VERIFIED, never counted safe.</p>
-<div id=modules></div>
-<button onclick=report()>3. Build report</button><div id=out></div>
+<button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=report()>📄 Build final report</button>
+<div class=bar><div class=fill id=rfill></div></div><p id=rmsg></p><div id=out></div></section>
+<div class=wnav><button class=ghost onclick=goStep(4)>← Back: questions</button>
+<button class=ghost onclick="goStep(1,true)">↻ New audit</button></div></div>
 <script>
 let devices=[];window._packets=[];
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -2184,6 +2246,60 @@ document.getElementById('modules').innerHTML=MODULES.map(m=>
 function sentinelAnswers(){const o={};MODULES.forEach(m=>m.checks.forEach(c=>{
  const v=document.getElementById('m_'+m.id+'.'+c.key).value;
  if(v!=='not_verified')o[m.id+'.'+c.key]=v;}));return o;}
+const WSTEPS=['1 · Access + consent','2 · Scan','3 · Live + packets','4 · Questions','5 · Report'];
+let curStep=1;const doneSteps=new Set();
+function renderStepper(){
+ document.getElementById('stepper').innerHTML=WSTEPS.map((t,i)=>{
+  const n=i+1,cls=n===curStep?'active':(doneSteps.has(n)?'done':'');
+  const mark=doneSteps.has(n)&&n!==curStep?'✓':n;
+  return `<button class="stepdot ${cls}" onclick=goStep(${n},true)><span class=n>${mark}</span>${t.split('· ')[1]}</button>`;}).join('');
+ document.getElementById('wfill').style.width=(curStep*20)+'%';
+}
+function goStep(n,force){
+ if(n>curStep&&!force)doneSteps.add(curStep);
+ curStep=n;
+ document.querySelectorAll('.wstep').forEach(el=>el.classList.remove('active'));
+ const el=document.getElementById('step'+n);void el.offsetWidth;el.classList.add('active');
+ renderStepper();window.scrollTo({top:0,behavior:'smooth'});
+ if(n===4)renderQuestion();
+}
+function step1next(){
+ if(!document.getElementById('dconsent').checked||!document.getElementById('downer').value){
+  alert('Tick consent + owner/company first — or use “Skip access (scan only)”.');return;}
+ doneSteps.add(1);goStep(2);
+}
+/* one-by-one questionnaire, synced to the hidden selects report() reads */
+const QUESTIONS=[];
+CONTROLS.forEach(c=>QUESTIONS.push({group:'Cannot be scanned',text:c[1],sel:'q_'+c[0],
+ opts:[['yes','✅ Yes'],['partial','◐ Partial'],['no','❌ No'],['na','— N/A']]}));
+MODULES.forEach(m=>m.checks.forEach(c=>QUESTIONS.push({group:m.name+' · '+c.severity,text:c.label,
+ sel:'m_'+m.id+'.'+c.key,
+ opts:[['pass','✅ Pass'],['partial','◐ Partial'],['fail','❌ Fail'],['not_verified','? Not verified'],['na','— N/A']]})));
+let qi=0;const qAnswered=new Set();
+function qVal(q){const el=document.getElementById(q.sel);return el?el.value:'';}
+function renderQuestion(){
+ const box=document.getElementById('qone');if(!box)return;
+ if(qi>=QUESTIONS.length){
+  box.innerHTML=`<div class=qcard><div class=donebadge>🎉</div><p class=qtext style="text-align:center">All ${QUESTIONS.length} questions done — ${qAnswered.size} answered.</p>
+  <p class=mut style="text-align:center">Unanswered items stay NOT VERIFIED in the report.</p>
+  <div class=wnav><button class=ghost onclick="qi=0;renderQuestion()">↻ Review from start</button>
+  <button class=next onclick=goStep(5)>Build report →</button></div></div>`;return;}
+ const q=QUESTIONS[qi],v=qVal(q),pct=Math.round(100*qi/QUESTIONS.length);
+ box.innerHTML=`<div class=qbar><div class=qfill style="width:${pct}%"></div></div>
+ <p class=mut>Question ${qi+1} / ${QUESTIONS.length} · ${qAnswered.size} answered</p>
+ <div class=qcard><div class=qgroup>${esc(q.group)}</div><div class=qtext>${esc(q.text)}</div>
+ <div class=qopts>${q.opts.map(o=>`<button class="qopt ${v===o[0]&&qAnswered.has(qi)?'sel':''}" onclick="answerQ('${o[0]}')">${o[1]}</button>`).join('')}</div>
+ <div class=wnav><button class=ghost ${qi===0?'disabled':''} onclick="qi--;renderQuestion()">← Previous</button>
+ <span><button class=ghost onclick="qi++;renderQuestion()">Skip</button>
+ <button class=ghost onclick="qi=${QUESTIONS.length};renderQuestion()">Skip rest → report</button></span></div></div>`;
+}
+function answerQ(v){
+ const q=QUESTIONS[qi],el=document.getElementById(q.sel);
+ if(el)el.value=v;
+ qAnswered.add(qi);renderQuestion();
+ setTimeout(()=>{qi++;renderQuestion();},280);
+}
+renderStepper();document.getElementById('step1').classList.add('active');
 async function installparamiko(btn){btn.disabled=true;const o=document.getElementById('paramikoout');
  o.textContent='Installing paramiko… (one time)';
  try{const r=await fetch('/api/install-paramiko',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -2195,7 +2311,7 @@ async function start(){
  let cidr=document.getElementById('cidr').value.trim();
  if(/^\d+\.\d+\.\d+\.\d+$/.test(cidr))cidr=cidr.replace(/\.\d+$/,'.0/24');
  document.getElementById('cidr').value=cidr;
- btn.disabled=true;btn.textContent='Scanning…';fill.style.width='2%';
+ btn.disabled=true;btn.textContent='Scanning…';fill.style.width='2%';document.getElementById('radar').classList.add('on');
  msg.textContent='Starting scan of '+cidr+' …';
  try{
   const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -2213,13 +2329,14 @@ async function start(){
    if(st.done){
     if(/^error:/.test(st.message||''))throw new Error(st.message);
     devices=st.devices||[];show();live();netwatch();liveTimer();
-    msg.textContent='100% — scan complete: '+devices.length+' device(s) found.';
+    msg.textContent='100% — scan complete: '+devices.length+' device(s) found. Opening live view…';
+    doneSteps.add(2);setTimeout(()=>goStep(3,true),1100);
     break;
    }
   }
  }catch(e){
   fill.style.width='0';msg.innerHTML='<span class=risk>Scan failed: '+e.message+'</span> Check the subnet (private, e.g. 192.168.13.0/24) and that the auditor is running, then retry.';
- }finally{btn.disabled=false;btn.textContent='1. Scan network';}
+ }finally{btn.disabled=false;btn.textContent='1. Scan network';document.getElementById('radar').classList.remove('on');}
 }
 function show(){
  document.getElementById('devices').innerHTML='<h2>Devices ('+devices.length+')</h2>'+
@@ -2336,18 +2453,19 @@ async function deepaudit(){
   netflow:{enabled:document.getElementById('dnf').checked,port:+document.getElementById('dnfport').value,duration:+document.getElementById('dnfdur').value}};
  document.getElementById('dpass').value='';
  const s=await (await fetch('/api/deep-audit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
- window._deep=s; window._flow=s.flow_analysis; if(s.flow_analysis&&s.flow_analysis.packet_table)setPackets(s.flow_analysis.packet_table);
+ window._deep=s; doneSteps.add(1);renderStepper(); window._flow=s.flow_analysis; if(s.flow_analysis&&s.flow_analysis.packet_table)setPackets(s.flow_analysis.packet_table);
  document.getElementById('deepout').innerHTML=(s.sections||[]).map(sec=>'<h3>'+sec.title+'</h3><ul>'+sec.findings.map(x=>'<li>'+x+'</li>').join('')+'</ul>'+(sec.needs_enabling.length?'<b>Needs enabling:</b><ul>'+sec.needs_enabling.map(x=>'<li>'+x+'</li>').join('')+'</ul>':'')).join('')+
  '<h3>All-device traffic</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th></tr>'+(s.flow_analysis.per_device||[]).map(d=>`<tr><td>${d.name}</td><td>${d.mb}</td><td>${d.avg_kbps}</td></tr>`).join('')+'</table><ul>'+(s.flow_analysis.whatsapp_sessions||[]).map(x=>'<li>'+x.summary+'</li>').join('')+'</ul><p>'+s.privacy+'</p>';
 }
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
- const fill=document.getElementById('fill'),msg=document.getElementById('msg');
+ const fill=document.getElementById('rfill'),msg=document.getElementById('rmsg');
  fill.style.width='30%';msg.textContent='30% — scoring 28 enterprise modules…';
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null,netwatch:window._netwatch||null,osint:window._osint||null,honeypot:window._honeypot||null,live_view:window._live||null})});
- fill.style.width='100%';msg.textContent='100% — report ready';
- document.getElementById('out').innerHTML=await r.text();
+ fill.style.width='100%';msg.textContent='100% — report ready ✓';
+ doneSteps.add(5);renderStepper();
+ document.getElementById('out').innerHTML='<div class=donebadge>✅</div>'+await r.text();
 }
 </script></main><footer>Local Network Auditor v__V__ · Infrizo IT Solutions · Authorized read-only audit — credentials memory-only, flow metadata only, no payload/message/call content.</footer></body></html>"""
 

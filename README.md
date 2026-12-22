@@ -1,4 +1,4 @@
-# Local Network Auditor v2.1 — by Infrizo IT Solutions
+# Local Network Auditor v7.0 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,7 +8,29 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
-## What v2.1 checks
+
+## v7.0 — step-by-step wizard UI
+
+One page, five animated steps — access first, report last:
+
+1. **Access + consent** — owner consent, MikroTik/firewall/switch/endpoint
+   read-only login (memory-only), NetFlow listen, WinBox enable guide.
+   Skip-access option for scan-only audits.
+2. **Scan** — subnet scan with radar + live progress bar; when done it
+   auto-opens the live view.
+3. **Live + packets** — live network view, NetWatch, Wireshark-style
+   packet table (header metadata only), OSINT, honeypot, app usage test.
+4. **Questions, one by one** — everything that cannot be scanned plus the
+   28 enterprise modules, one animated question card at a time (tap an
+   answer, next slides in; skip / skip-rest anytime; unanswered =
+   NOT VERIFIED). "All questions at once" advanced view included.
+5. **Final report** — score, hop/worm risk, missing security and the
+   7/30/90-day fix plan, built from everything collected in steps 1–4.
+
+Run: `python local_network_auditor.py serve --authorized` →
+http://127.0.0.1:8765/
+
+## What it checks
 
 - **Lateral movement / hop risk (0–100):** SMB/RDP/WinRM/SSH/MS-RPC
   exposure per host, PC-to-PC hop-pair upper bound, flat-network,

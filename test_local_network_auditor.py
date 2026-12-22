@@ -303,7 +303,7 @@ class V4DeepAccessTests(unittest.TestCase):
         sec,flows=m.ubiquiti_deep_audit("192.168.13.2","a","b",fetch=lambda u,x,y: {"data":[{"ip":"192.168.13.45","tx_bytes":1000,"rx_bytes":2000}]})
         self.assertTrue(flows)
     def test_first_screen_and_report_deep(self):
-        self.assertIn("STEP 0",m.PAGE); self.assertIn("Full network access",m.PAGE)
+        self.assertIn("STEP 1",m.PAGE); self.assertIn("Full network access",m.PAGE)
         deep=m.deep_access_audit({"consent_owner":"Mehedi","targets":[{"kind":"endpoint","ip":"192.168.13.45","open_ports":[5986]}]})
         rep=m.build_report([],{},extra={"skip_app_test":True,"deep_access":deep})
         self.assertIn("Full-access deep audit",m.report_html(rep))
@@ -408,7 +408,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"6.0.0")
+        self.assertEqual(m.VERSION,"7.0.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -491,3 +491,22 @@ class V6LiveTests(unittest.TestCase):
             hp=post("/api/honeypot/status",{})
             self.assertIn("alert_count",hp)
         finally: srv.shutdown()
+
+
+class V7WizardTests(unittest.TestCase):
+    def test_step_wizard_one_by_one_report_last(self):
+        page=m.PAGE
+        for n in ["stepper","goStep","renderQuestion","answerQ","QUESTIONS","qone",
+                  "STEP 1 — Full network access","STEP 2 — Scan network",
+                  "STEP 3 — Live network view","STEP 4 — Data collection, one question at a time",
+                  "STEP 5 — Final report","Skip rest","radar","stepIn","qIn",
+                  "prefers-reduced-motion","All questions at once"]:
+            self.assertIn(n,page)
+        # order: access -> scan -> live -> questions -> report
+        idx=[page.index(x) for x in ["id=step1","id=step2","id=step3","id=step4","id=step5"]]
+        self.assertEqual(idx,sorted(idx))
+        # all v6 features still present inside the wizard
+        for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
+                  "deepaudit()","flowcollect()","honeypotStart","report()"]:
+            self.assertIn(n,page)
+        self.assertEqual(m.VERSION,"7.0.0")
