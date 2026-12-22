@@ -184,3 +184,20 @@ python local_network_auditor.py serve --authorized
 then open http://127.0.0.1:8765/ — STEP 0 access, scan, report.
 CLI extras: `python local_network_auditor.py modules`,
 `python local_network_auditor.py ask "CCTV নিরাপদ করতে কী করব?"`
+
+## v5.1.0 — Scan fix, professional panel, MikroTik services-off guidance
+- **Scan button fixed**: immediate feedback, button disables while scanning,
+  plain IP auto-converts to /24, invalid subnet shows a clear error in the
+  panel (no silent failure), progress polling survives hiccups, server
+  validates CIDR and reports scan errors. Fewer scan threads (16×16) so
+  Windows does not choke.
+- **Professional panel design**: Infrizo navy header, cards, styled tables/
+  buttons/inputs. **AI analyst panel removed** from the UI.
+- **MikroTik all services off**: STEP 0 now has one-click WinBox steps
+  (IP > Services enable www-ssl/api-ssl/ssh restricted to this PC /32,
+  disable telnet/ftp/www/api, IP > Traffic Flow target this PC:2055 v9)
+  with copy-paste terminal commands; deep-audit report includes the same
+  steps when REST/API/SSH are unreachable.
+- **SSH without paramiko**: falls back to PuTTY `plink` (password via
+  temporary pwfile, deleted) or system OpenSSH (key/batch), plus an
+  **Install paramiko** button in the panel (`pip install --user paramiko`).

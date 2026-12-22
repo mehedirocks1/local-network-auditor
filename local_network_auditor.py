@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v4.1.0 — authorized defensive LAN audit.
+"""Local Network Auditor v5.1.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "5.0.0"
+VERSION = "5.1.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -142,7 +142,7 @@ def arp_table():
         table[ip] = mac.lower().replace("-", ":")
     return table
 
-def probe(ip, port, timeout=0.6):
+def probe(ip, port, timeout=0.45):
     try:
         with socket.create_connection((ip, port), timeout=timeout):
             return True
@@ -192,7 +192,7 @@ def fingerprint(open_ports, mac="", banner_text=""):
 
 def scan_host(ip, ports=None):
     ports = ports or sorted(PORTS)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         results = dict(zip(ports, ex.map(lambda p: probe(ip, p), ports)))
     open_ports = [p for p, ok in results.items() if ok]
     text = ""
@@ -224,7 +224,8 @@ def discover(cidr, progress=None, max_hosts=254):
                 "banner":text,"type":kind,"vendor":vendor,
                 "risks":[RISKY[p] for p in open_ports if p in RISKY],
                 "login_candidate": bool(set(open_ports) & {22,80,443,8080,8291,8443,8728,8729,5000,5001}),"category":device_category(kind)}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
+    if progress: progress(0, len(hosts), f"Scanning {len(hosts)} hosts in {cidr}…")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         for dev in ex.map(check, hosts):
             if dev: devices.append(dev)
     devices.sort(key=lambda d: ipaddress.ip_address(d["ip"]))
@@ -279,8 +280,7 @@ def ssh_check(ip, username, password):
     try:
         import paramiko  # optional, not required
     except ImportError:
-        return {"ok":False,"error":"SSH check needs optional paramiko "
-                "(pip install paramiko). MikroTik REST check works without it."}
+        return _ssh_via_system(ip, username, password)
     findings = []
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -297,6 +297,79 @@ def ssh_check(ip, username, password):
         client.close()
     return {"ok":True,"findings":findings}
 
+
+
+def mikrotik_enable_guide(ip="192.168.13.1", pc_ip=None):
+    """One-click WinBox steps + copy-paste terminal when all services off."""
+    pc_ip = pc_ip or local_ip()
+    cmds = [f"/ip service set www-ssl disabled=no address={pc_ip}/32",
+            f"/ip service set api-ssl disabled=no address={pc_ip}/32",
+            f"/ip service set ssh disabled=no address={pc_ip}/32",
+            "/ip service disable telnet,ftp,www,api",
+            "/ip traffic-flow set enabled=yes interfaces=all",
+            f"/ip traffic-flow target add dst-address={pc_ip} port=2055 version=9"]
+    steps = [f"1. Open WinBox, connect to {ip} (MAC or IP) and log in.",
+      "2. IP > Services: enable www-ssl, api-ssl and ssh. Double-click each, set Available From = "+pc_ip+"/32 (this audit PC only).",
+      "3. In IP > Services disable telnet, ftp, www and api (plain/clear-text).",
+      "4. IP > Traffic Flow: tick Enabled, Interfaces = all. Targets tab > + : Dst. Address = "+pc_ip+", Port 2055, Version 9.",
+      "5. IP > Firewall > Filter: make sure input chain accepts this PC ("+pc_ip+") before any drop rule.",
+      "6. Come back here and re-run Deep audit + tick NetFlow listen. REST/API/SSH + all-device traffic will work.",
+      "Terminal alternative (WinBox > New Terminal, paste):"] + cmds
+    return {"pc_ip":pc_ip,"steps":steps,"terminal_commands":cmds}
+
+def install_paramiko():
+    """User-clicked one-time install of optional paramiko (SSH deep check)."""
+    try:
+        import paramiko; return {"ok":True,"message":"paramiko already installed"}
+    except ImportError: pass
+    r=subprocess.run([sys.executable,"-m","pip","install","--user","paramiko"],
+                     capture_output=True,text=True,timeout=300)
+    if r.returncode==0:
+        return {"ok":True,"message":"paramiko installed — re-run the audit for SSH deep check"}
+    return {"ok":False,"error":"pip install failed. Run manually: "+
+            sys.executable+" -m pip install --user paramiko",
+            "detail":(r.stderr or r.stdout)[-400:]}
+
+def _ssh_via_system(ip, username, password):
+    """Fallback when paramiko missing: plink (pwfile, deleted) or OpenSSH key/batch."""
+    findings=[]
+    plink=shutil.which("plink") or shutil.which("plink.exe")
+    if plink and password:
+        import tempfile
+        fd,path=tempfile.mkstemp(prefix="lna-"); os.close(fd)
+        try:
+            open(path,"w").write(password)
+            for cmd in SSH_ALLOWLIST[:4]:
+                r=subprocess.run([plink,"-batch","-ssh","-l",username,"-pwfile",path,ip,cmd],
+                                 capture_output=True,text=True,timeout=15)
+                out=(r.stdout or "").strip()
+                if out: findings.append(f"$ {cmd}\n{out[:600]}")
+                if r.returncode!=0 and not findings:
+                    return {"ok":False,"error":"plink SSH failed: "+(r.stderr or "")[-200:]}
+        except Exception as e:
+            return {"ok":False,"error":f"plink SSH failed: {type(e).__name__}"}
+        finally:
+            try: os.remove(path)
+            except OSError: pass
+        return {"ok":bool(findings),"findings":findings,
+                "error":"" if findings else "plink connected but no output"}
+    ssh=shutil.which("ssh")
+    if ssh:
+        for cmd in SSH_ALLOWLIST[:4]:
+            try:
+                r=subprocess.run([ssh,"-o","BatchMode=yes","-o","StrictHostKeyChecking=accept-new",
+                                  "-o","ConnectTimeout=8",f"{username}@{ip}",cmd],
+                                 capture_output=True,text=True,timeout=15)
+            except Exception as e:
+                return {"ok":False,"error":f"system ssh failed: {type(e).__name__}"}
+            out=(r.stdout or "").strip()
+            if out: findings.append(f"$ {cmd}\n{out[:600]}")
+            elif r.returncode!=0 and not findings:
+                return {"ok":False,"error":"system ssh needs key auth (password login needs paramiko/plink). "
+                        "Click 'Install paramiko' in the panel or run: pip install paramiko"}
+        return {"ok":bool(findings),"findings":findings}
+    return {"ok":False,"error":"No SSH client found. Click 'Install paramiko' in the panel, "
+            "or run: pip install paramiko  (or install PuTTY plink / OpenSSH client)"}
 
 # ---------------- v2.1: MikroTik REST fallback (never fail the audit) ----------------
 MIKROTIK_PROBE_PORTS = [443, 80, 8729, 8728, 8291, 22, 23, 8443, 8080]
@@ -1611,7 +1684,7 @@ def mikrotik_api_audit(ip, username, password, enable_wwwssl=False, api_factory=
             last=type(e).__name__; api=None; continue
     if api is None:
         sec["findings"].append(f"RouterOS API 8729/8728 not completed ({last})")
-        sec["needs_enabling"].append("In WinBox > IP > Services enable api-ssl (8729, admin IP only) or SSH; WinBox 8291 alone cannot be scripted.")
+        sec["needs_enabling"]+=mikrotik_enable_guide(ip)["steps"]
         return sec,flows,data
     try:
         def cmd(c):
@@ -1693,7 +1766,7 @@ def mikrotik_deep_audit(ip,username="",password="",fetch=None,torch=True,enable_
         wf=webfig_probe(ip)
         if wf.get("reachable"): sec["checked"].append("WebFig session page reachable: "+wf["url"])
         if not flows:
-            sec["needs_enabling"].append("For all-device traffic without REST/API: enable Traffic Flow (IP > Traffic Flow) to this PC NetFlow port 2055.")
+            sec["needs_enabling"]+=mikrotik_enable_guide(ip)["steps"]
         return sec,flows,data
     sec["checked"].append("MikroTik REST authenticated (read-only allowlist)")
     for path in MIKROTIK_DEEP_REST[1:]:
@@ -1945,15 +2018,36 @@ def deep_access_audit(profile,fetch=None):
 JOBS = {}
 PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <title>Local Network Auditor</title>
-<style>body{font-family:system-ui;margin:2rem;max-width:900px}
-.bar{height:22px;background:#eee;border-radius:6px;overflow:hidden}
-.fill{height:100%;width:0;background:#16794c;transition:width .3s}
-table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:.4rem}
-input,select,button{padding:.45rem;margin:.2rem} .risk{color:#b00020}</style></head>
-<body><h1>Local Network Auditor v__V__</h1>
-<p>Authorized audit of <b>your own</b> network only. Credentials you type
-are used once in memory for read-only checks — never stored or logged.</p>
-<section style="border:2px solid #0b1f3a;border-radius:12px;padding:1rem;background:#eef6ff">
+<style>
+:root{--navy:#0b1f3a;--blue:#0f6cbd;--green:#16794c;--red:#b00020;--bg:#eef2f7;--card:#fff;--mut:#5a6b7f;--line:#d7e0ea}
+*{box-sizing:border-box}body{font-family:Segoe UI,system-ui,Arial,sans-serif;margin:0;background:var(--bg);color:#16283d}
+.top{background:linear-gradient(120deg,#07162b,#0b2f5c 60%,#0f6cbd);color:#fff;padding:1.4rem 2rem;box-shadow:0 4px 18px #0003}
+.top h1{margin:0;font-size:1.7rem;letter-spacing:.3px}.top .sub{opacity:.88;margin:.35rem 0 0}
+.badge{display:inline-block;background:#ffffff2a;border:1px solid #ffffff55;border-radius:20px;padding:.15rem .7rem;font-size:.8rem;margin-left:.6rem;vertical-align:middle}
+main{max-width:1080px;margin:1.4rem auto 3rem;padding:0 1rem}
+section.card,main>h2{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.1rem 1.3rem;margin:1rem 0;box-shadow:0 2px 10px #0b1f3a14}
+main>h2{font-size:1.15rem;color:var(--navy);border-left:5px solid var(--blue)}
+h2{color:var(--navy)}h3{color:var(--navy)}
+button{background:var(--blue);color:#fff;border:0;border-radius:9px;padding:.6rem 1.15rem;font-weight:600;cursor:pointer;margin:.25rem .25rem .25rem 0}
+button:hover{background:#0b5596}button:disabled{background:#8aa6bd;cursor:wait}
+button.ghost{background:#fff;color:var(--blue);border:1.5px solid var(--blue)}
+input,select{padding:.55rem .7rem;margin:.25rem;border:1.5px solid var(--line);border-radius:8px;background:#fff;font-size:.95rem}
+input:focus,select:focus{outline:2px solid #0f6cbd55;border-color:var(--blue)}
+.bar{height:24px;background:#dde6f0;border-radius:8px;overflow:hidden;margin:.6rem 0}
+.fill{height:100%;width:0;background:linear-gradient(90deg,#0f6cbd,#16794c);transition:width .3s}
+table{border-collapse:collapse;width:100%;margin:.6rem 0;font-size:.92rem}
+td,th{border:1px solid var(--line);padding:.5rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--navy);color:#fff}tr:nth-child(even) td{background:#f4f8fc}
+.risk{color:var(--red);font-weight:600}.mut{color:var(--mut)}code,pre{background:#0b1f3a;color:#d8ecff;border-radius:8px;padding:.15rem .45rem}
+pre{padding:.9rem;overflow:auto}details{border:1px solid var(--line);border-radius:10px;padding:.6rem .9rem;margin:.45rem 0;background:#fbfdff}
+summary{cursor:pointer;font-weight:600;color:var(--navy)}
+.guide{background:#fff8e6;border:1.5px solid #e6b800;border-radius:12px;padding:1rem 1.2rem;margin:.8rem 0}
+#msg{font-weight:600;color:var(--navy)}footer{max-width:1080px;margin:0 auto 2rem;padding:0 1rem;color:var(--mut);font-size:.85rem}
+</style></head>
+<body><header class=top><h1>Local Network Auditor<span class=badge>v__V__</span><span class=badge>Infrizo IT Solutions</span></h1>
+<p class=sub>Authorized audit of <b>your own</b> network only · credentials used once in memory, read-only — never stored or logged · metadata only, no message/call content</p></header>
+<main>
+<section class=card>
 <h2>STEP 0 — Full network access (god-level authorized audit)</h2>
 <p>Give read-only admin access once. Used in memory only, never stored/logged. MikroTik Torch + connection tracking + DHCP/ARP/firewall/queue, NetFlow/IPFIX all-device traffic, WhatsApp pattern per device.</p>
 <label><input type=checkbox id=dconsent> I own / am authorized to audit this network</label>
@@ -1967,11 +2061,31 @@ are used once in memory for read-only checks — never stored or logged.</p>
 <label>UDP port <input id=dnfport type=number value=2055 size=6></label>
 <label>seconds <input id=dnfdur type=number value=15 size=5></label>
 <p><small>MikroTik Traffic Flow target = this PC IP : port. Without it, REST conntrack still gives all-device flows.</small></p>
+<details class=guide><summary>MikroTik services all OFF? One-click WinBox steps (2 minutes)</summary>
+<ol>
+<li>Open <b>WinBox</b>, connect to the MikroTik IP (or MAC), log in.</li>
+<li><b>IP &gt; Services</b>: enable <b>www-ssl</b>, <b>api-ssl</b>, <b>ssh</b>. Double-click each → <b>Available From</b> = <code>__PCIP__/32</code> (this audit PC only).</li>
+<li>Same screen: disable <b>telnet, ftp, www, api</b> (plain/clear-text).</li>
+<li><b>IP &gt; Traffic Flow</b>: tick <b>Enabled</b>, Interfaces = all. <b>Targets</b> tab → + : Dst. Address <code>__PCIP__</code>, Port <code>2055</code>, Version <code>9</code>.</li>
+<li><b>IP &gt; Firewall &gt; Filter</b>: input chain must accept this PC (<code>__PCIP__</code>) before any drop rule.</li>
+<li>Back here: tick NetFlow listen, run Deep audit again — REST/API/SSH + all-device traffic will work.</li></ol>
+<p>Or paste in WinBox &gt; New Terminal:</p>
+<pre id=mtcmds>/ip service set www-ssl disabled=no address=__PCIP__/32
+/ip service set api-ssl disabled=no address=__PCIP__/32
+/ip service set ssh disabled=no address=__PCIP__/32
+/ip service disable telnet,ftp,www,api
+/ip traffic-flow set enabled=yes interfaces=all
+/ip traffic-flow target add dst-address=__PCIP__ port=2055 version=9</pre>
+<button class=ghost onclick="navigator.clipboard.writeText(document.getElementById('mtcmds').textContent);this.textContent='Copied ✓'">Copy terminal commands</button>
+<button class=ghost onclick=installparamiko(this)>Install paramiko (SSH deep check)</button>
+<span id=paramikoout class=mut></span></details>
 <button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
+<section class=card><h2 style="margin-top:0">1. Scan network</h2>
 <label>Subnet <input id=cidr value="__CIDR__" size=18></label>
-<button onclick=start()>1. Scan network</button>
+<button id=scanbtn onclick=start()>1. Scan network</button>
+<span class=mut>Private subnet only, e.g. 192.168.13.0/24 — progress shows below.</span>
 <div class=bar><div class=fill id=fill></div></div><p id=msg></p>
-<div id=dashboard></div><div id=devices></div>
+<div id=dashboard></div><div id=devices></div></section>
 <h2>Live network view</h2><p>Auto-refresh hints from TCP response + ARP. Not packet capture / not Wireshark.</p>
 <button onclick=live()>Refresh live view</button>
 <label><input type=checkbox id=liveauto onchange=liveTimer()> auto-refresh 10s</label>
@@ -1990,9 +2104,6 @@ WhatsApp is reported only as messaging vs call <i>pattern</i> with time/volume.<
 <h2>2b. Enterprise modules (Sentinel 2027) — 28 modules</h2>
 <p>Access first (STEP 0), scan with progress (step 1), then answer what cannot be scanned. Unanswered = NOT VERIFIED, never counted safe.</p>
 <div id=modules></div>
-<h2>AI Security Analyst (Bangla/English)</h2>
-<input id=askq size=50 placeholder="CCTV / ransomware / WhatsApp / MikroTik…">
-<button onclick=ask()>Ask</button><pre id=askout></pre>
 <button onclick=report()>3. Build report</button><div id=out></div>
 <script>
 let devices=[];
@@ -2010,20 +2121,42 @@ document.getElementById('modules').innerHTML=MODULES.map(m=>
 function sentinelAnswers(){const o={};MODULES.forEach(m=>m.checks.forEach(c=>{
  const v=document.getElementById('m_'+m.id+'.'+c.key).value;
  if(v!=='not_verified')o[m.id+'.'+c.key]=v;}));return o;}
-async function ask(){const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify({question:document.getElementById('askq').value,sentinel_answers:sentinelAnswers()})});
- document.getElementById('askout').textContent=(await r.json()).answer||'';}
-
+async function installparamiko(btn){btn.disabled=true;const o=document.getElementById('paramikoout');
+ o.textContent='Installing paramiko… (one time)';
+ try{const r=await fetch('/api/install-paramiko',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const s=await r.json();o.textContent=s.message||s.error||'done';}
+ catch(e){o.textContent='Install failed: '+e.message+' — run: pip install paramiko';}
+ btn.disabled=false;}
 async function start(){
- const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({cidr:document.getElementById('cidr').value})});
- const {job}=await r.json();
- const t=setInterval(async()=>{
-  const s=await (await fetch('/api/progress?job='+job)).json();
-  document.getElementById('fill').style.width=s.percent+'%';
-  document.getElementById('msg').textContent=s.percent+'% — '+s.message;
-  if(s.done){clearInterval(t);devices=s.devices||[];show();}
- },400);
+ const btn=document.getElementById('scanbtn'),msg=document.getElementById('msg'),fill=document.getElementById('fill');
+ let cidr=document.getElementById('cidr').value.trim();
+ if(/^\d+\.\d+\.\d+\.\d+$/.test(cidr))cidr=cidr.replace(/\.\d+$/,'.0/24');
+ document.getElementById('cidr').value=cidr;
+ btn.disabled=true;btn.textContent='Scanning…';fill.style.width='2%';
+ msg.textContent='Starting scan of '+cidr+' …';
+ try{
+  const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({cidr})});
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok||!data.job)throw new Error(data.error||('scan request failed (HTTP '+r.status+')'));
+  let fails=0;
+  while(true){
+   await new Promise(res=>setTimeout(res,400));
+   let st;
+   try{st=await (await fetch('/api/progress?job='+encodeURIComponent(data.job))).json();fails=0;}
+   catch(e){if(++fails>15)throw new Error('lost contact with auditor server — is it still running?');continue;}
+   fill.style.width=Math.max(2,st.percent||0)+'%';
+   msg.textContent=(st.percent||0)+'% — '+(st.message||'scanning…');
+   if(st.done){
+    if(/^error:/.test(st.message||''))throw new Error(st.message);
+    devices=st.devices||[];show();
+    msg.textContent='100% — scan complete: '+devices.length+' device(s) found.';
+    break;
+   }
+  }
+ }catch(e){
+  fill.style.width='0';msg.innerHTML='<span class=risk>Scan failed: '+e.message+'</span> Check the subnet (private, e.g. 192.168.13.0/24) and that the auditor is running, then retry.';
+ }finally{btn.disabled=false;btn.textContent='1. Scan network';}
 }
 function show(){
  document.getElementById('devices').innerHTML='<h2>Devices ('+devices.length+')</h2>'+
@@ -2091,7 +2224,7 @@ async function report(){
  fill.style.width='100%';msg.textContent='100% — report ready';
  document.getElementById('out').innerHTML=await r.text();
 }
-</script></body></html>"""
+</script></main><footer>Local Network Auditor v__V__ · Infrizo IT Solutions · Authorized read-only audit — credentials memory-only, flow metadata only, no payload/message/call content.</footer></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass  # never log requests (may carry credentials)
@@ -2106,7 +2239,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             ip = local_ip(); cidr = ip.rsplit(".",1)[0] + ".0/24"
             page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
-                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)))
+                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)).replace("__PCIP__", ip))
             self._send(page, "text/html; charset=utf-8")
         elif self.path == "/api/modules":
             self._send(json.dumps({"modules":SENTINEL_MODULES,"count":len(SENTINEL_MODULES)}))
@@ -2119,12 +2252,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._json()
             if self.path == "/api/scan":
-                cidr = body.get("cidr","")
-                net = ipaddress.ip_network(cidr, strict=False)
+                cidr = str(body.get("cidr","")).strip()
+                if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", cidr):
+                    cidr = cidr.rsplit(".",1)[0] + ".0/24"
+                try:
+                    net = ipaddress.ip_network(cidr, strict=False)
+                except ValueError:
+                    return self._send(json.dumps({"error":f"invalid subnet '{cidr}' — use e.g. 192.168.13.0/24"}), code=400)
                 if not (net.is_private or net.is_loopback):
                     return self._send(json.dumps({"error":"private networks only"}), code=400)
-                job = str(int(time.time()*1000))
-                JOBS[job] = {"percent":0,"message":"starting","done":False,"devices":[]}
+                job = f"{int(time.time()*1000)}-{threading.get_ident()}"
+                JOBS[job] = {"percent":1,"message":f"starting scan of {cidr}","done":False,"devices":[]}
                 def run():
                     def prog(done, total, msg):
                         JOBS[job].update(percent=round(100*done/total), message=msg)
@@ -2135,6 +2273,8 @@ class Handler(BaseHTTPRequestHandler):
                         JOBS[job].update(message=f"error: {e}", done=True)
                 threading.Thread(target=run, daemon=True).start()
                 self._send(json.dumps({"job":job}))
+            elif self.path == "/api/install-paramiko":
+                self._send(json.dumps(install_paramiko()))
             elif self.path == "/api/login-check":
                 ip = body.get("ip","")
                 if not is_private(ip):

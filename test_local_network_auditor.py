@@ -367,3 +367,45 @@ class SentinelModules(unittest.TestCase):
         sen = m.sentinel_section([], {}, {})
         self.assertEqual(sen["audit_coverage"], 0)
         self.assertIn("CCTV", m.analyst_ask("CCTV?", sen))
+
+class V51Tests(unittest.TestCase):
+    def test_no_ai_panel_professional_design_guide(self):
+        srv=ThreadingHTTPServer(("127.0.0.1",0),m.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            base=f"http://127.0.0.1:{srv.server_address[1]}"
+            page=urllib.request.urlopen(base+"/",timeout=5).read().decode()
+            self.assertNotIn("<h2>AI Security Analyst",page); self.assertNotIn("askq",page)
+            for n in ["scanbtn","Starting scan","Scan failed","WinBox","IP &gt; Services",
+                      "Traffic Flow","Copy terminal commands","Install paramiko","Infrizo"]:
+                self.assertIn(n,page)
+            # scan API: plain IP auto /24 handled server-side validation path + invalid rejected
+            req=urllib.request.Request(base+"/api/scan",data=json.dumps({"cidr":"not-a-subnet"}).encode(),
+                headers={"Content-Type":"application/json"})
+            try:
+                urllib.request.urlopen(req,timeout=5); self.fail("invalid cidr accepted")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code,400); self.assertIn("invalid subnet",e.read().decode())
+            req=urllib.request.Request(base+"/api/scan",data=json.dumps({"cidr":"127.0.0.0/30"}).encode(),
+                headers={"Content-Type":"application/json"})
+            job=json.loads(urllib.request.urlopen(req,timeout=5).read())["job"]
+            import time as _t
+            for _ in range(50):
+                st=json.loads(urllib.request.urlopen(base+"/api/progress?job="+job,timeout=5).read())
+                if st["done"]: break
+                _t.sleep(0.2)
+            self.assertTrue(st["done"]); self.assertEqual(st["percent"],100)
+        finally: srv.shutdown()
+    def test_mikrotik_guide_and_ssh_fallback(self):
+        g=m.mikrotik_enable_guide("192.168.13.1","192.168.13.41")
+        text=" ".join(g["steps"])
+        for n in ["WinBox","www-ssl","api-ssl","192.168.13.41/32","Traffic Flow","2055"]:
+            self.assertIn(n,text)
+        sec,flows,_=m.mikrotik_deep_audit("192.168.13.1","admin","x",
+            fetch=lambda *a,**k: (_ for _ in ()).throw(OSError()),
+            api_factory=lambda *a,**k: (_ for _ in ()).throw(ConnectionRefusedError()),
+            ssh_fn=lambda ip,u,p:{"ok":False,"error":"no ssh"})
+        self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
+        r=m._ssh_via_system("192.168.13.1","admin","x")
+        self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
+        self.assertEqual(m.VERSION,"5.1.0")
