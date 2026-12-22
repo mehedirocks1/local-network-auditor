@@ -20,7 +20,7 @@ COLLECTORS = {
 INPUT_GROUPS = [endpoint.GROUP, identity.GROUP, siem.GROUP, cctv.GROUP,
                 backup_nas.GROUP, wifi.GROUP]
 # v8.1: every input group carries its step-by-step preparation guide
-# (Bengali+English) so the wizard shows exactly how to complete it.
+# (simple English) so the wizard shows exactly how to complete it.
 for _g in INPUT_GROUPS:
     _g["guide"] = guide_for(_g["id"])
 

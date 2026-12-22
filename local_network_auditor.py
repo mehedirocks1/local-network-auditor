@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v8.2.0 — authorized defensive LAN audit.
+"""Local Network Auditor v9.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "8.2.0"
+VERSION = "9.0.0"
 # Enterprise modules (Sentinel 2027): 28 modules, one file each in
 # auditor_modules/, scoring engine in auditor_core.py. Optional at import
 # time so the single-file auditor still runs if the folder is missing.
@@ -44,6 +44,12 @@ except Exception:  # pragma: no cover
     INPUT_GROUPS, run_auto_checks, SYSLOG = [], None, None
     GUIDES, GUIDE_ORDER, guide_text = {}, [], (lambda gid: "")
     def strip_secrets(o): return o
+try:
+    from auditor_apply import (apply_local, reverse_local, get_script,
+                               log_apply, APPLY_LOG, ACTIONS as APPLY_ACTIONS)
+except Exception:  # pragma: no cover
+    apply_local = reverse_local = get_script = log_apply = None
+    APPLY_LOG, APPLY_ACTIONS = [], {}
 NETWATCH_STATE = {}
 OSINT_CACHE = {}
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
@@ -116,7 +122,7 @@ def normalize_target_ip(value):
     'https://192.168.13.1:443/', '192.168.13.1/24', '[::1]:443',
     Bengali/full-width digits. Returns bare IP string or ''."""
     t = str(value or "").strip()
-    # Bengali (০-৯) and full-width digits/dots -> ASCII
+    # Bengali and full-width digits/dots -> ASCII (paste tolerance)
     t = t.translate({0x09E6+i: str(i) for i in range(10)})
     t = t.translate({0xFF10+i: str(i) for i in range(10)})
     t = t.replace("．", ".").replace("：", ":").replace("／", "/")
@@ -1817,6 +1823,46 @@ def mikrotik_api_audit(ip, username, password, enable_wwwssl=False, api_factory=
         try: api.close()
         except Exception: pass
     return sec,flows,data
+def mikrotik_reverse(ip, username, password, api_factory=None):
+    """Undo MikroTik Apply changes via API: Traffic Flow off, then
+    www-ssl off, api-ssl off LAST (it is the connection we are using).
+    WinBox/SSH are left alone so the admin can always still log in."""
+    ip=normalize_target_ip(ip)
+    out={"ok":False,"log":[]}
+    if not is_private(ip):
+        out["log"].append("Refused: private/loopback IPs only."); return out
+    api=None; last=""
+    for port in (8729,8728):
+        try:
+            api=(api_factory(ip,username,password,port) if api_factory
+                 else RouterOSAPI(ip,username,password,port=port))
+            api.login(); break
+        except Exception as e:
+            last=type(e).__name__; api=None; continue
+    if api is None:
+        out["log"].append(f"RouterOS API not reachable ({last}) - paste the mikrotik-undo.rsc script in WinBox Terminal instead.")
+        return out
+    try:
+        try:
+            api.command("/ip/traffic-flow/set",["=enabled=no"])
+            out["log"].append("Traffic Flow: OFF")
+        except Exception as e:
+            out["log"].append(f"Traffic Flow off failed ({type(e).__name__})")
+        services=api.command("/ip/service/print") or []
+        for name in ("www-ssl","api-ssl"):  # api-ssl last: our own door
+            row=next((x for x in services if x.get("name")==name),None)
+            if not row: continue
+            try:
+                api.command("/ip/service/set",[f"=.id={row.get('.id','')}","=disabled=yes"])
+                out["log"].append(f"{name}: disabled")
+            except Exception as e:
+                out["log"].append(f"{name} disable failed ({type(e).__name__})")
+        out["ok"]=True
+        out["log"].append("WinBox/SSH left as-is so you can always log in.")
+    finally:
+        try: api.close()
+        except Exception: pass
+    return out
 def webfig_probe(ip, timeout=3):
     """WebFig session surface detection (no credential use)."""
     for scheme,port in (("https",443),("http",80)):
@@ -2215,9 +2261,9 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <label>UDP port <input id=dnfport type=number value=2055 size=6></label>
 <label>seconds <input id=dnfdur type=number value=15 size=5></label>
 <p><small>MikroTik Traffic Flow target = this PC IP : port. Without it, REST conntrack still gives all-device flows.</small></p>
-<details class=guide><summary>📘 ধাপে ধাপে গাইড / Step-by-step guide — MikroTik service চালু করা (services all OFF? ২ মিনিট)</summary>
-<p><b>কেন / Why:</b> WinBox (8291) দিয়ে মানুষ login করতে পারে, কিন্তু tool script দিয়ে WinBox-এ ঢুকতে পারে না। সব device-এর traffic/firewall/DHCP দেখতে www-ssl (REST), api-ssl বা SSH-এর যেকোনো একটা চালু লাগবে, শুধু এই audit PC-র IP থেকে। / WinBox is for humans; the tool needs www-ssl, api-ssl or SSH, restricted to this audit PC.</p>
-<p><b>কে করবেন / Who:</b> MikroTik admin · <b>সময় / Time:</b> ২ মিনিট</p>
+<details class=guide><summary>📘 Step-by-step guide — turn on MikroTik services (all OFF? 2 minutes)</summary>
+<p><b>Why:</b> WinBox is for humans; the tool cannot script it. To see all-device traffic/firewall/DHCP it needs www-ssl (REST), api-ssl or SSH, restricted to this audit PC only. Easiest: click <b>Apply: MikroTik setup script</b> below, copy, paste in WinBox Terminal — it also creates the missing certificate.</p>
+<p><b>Who:</b> MikroTik admin · <b>Time:</b> 2 minutes</p>
 <ol>
 <li>Open <b>WinBox</b>, connect to the MikroTik IP (or MAC), log in.</li>
 <li><b>IP &gt; Services</b>: enable <b>www-ssl</b>, <b>api-ssl</b>, <b>ssh</b>. Double-click each → <b>Available From</b> = <code>__PCIP__/32</code> (this audit PC only).</li>
@@ -2233,11 +2279,19 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 /ip traffic-flow set enabled=yes interfaces=all
 /ip traffic-flow target add dst-address=__PCIP__ port=2055 version=9</pre>
 <button class=ghost onclick="navigator.clipboard.writeText(document.getElementById('mtcmds').textContent);this.textContent='Copied ✓'">Copy terminal commands</button>
-<p><b>যাচাই / Verify:</b> Deep audit ফলাফলে RouterOS version + সব device-এর traffic table আসবে।</p>
-<p><b>সমস্যা হলে / Troubleshooting:</b> সব ConnectionRefused = service বন্ধ বা Available From-এ ভুল IP। Login rejected = password ভুল বা user group-এ api/rest policy নেই। Traffic table খালি = Traffic Flow target ভুল IP/port বা NetFlow listen tick দেওয়া হয়নি।</p>
-<p><b>নিরাপত্তা / Safety:</b> Available From সবসময় শুধু এই PC-র /32 রাখুন; audit শেষে দরকার না হলে www-ssl/api-ssl বন্ধ করে দিন।</p>
+<p><b>Verify:</b> Deep audit shows the RouterOS version + all-device traffic table.</p>
+<p><b>Troubleshooting:</b> ConnectionRefused everywhere = service off, no certificate, or wrong Available From IP. Login rejected = wrong password or missing api/rest policy in the user group. Empty traffic table = wrong Traffic Flow target or NetFlow listen not ticked.</p>
+<p><b>Safety:</b> Keep Available From = this PC /32 only. At the end, the <b>Reverse / Undo</b> button (STEP 5) turns these services and Traffic Flow off again.</p>
 <button class=ghost onclick=installparamiko(this)>Install paramiko (SSH deep check)</button>
 <span id=paramikoout class=mut></span></details>
+<div class=guidebox><h3 style="margin:.2rem 0">⚡ One-click Apply — setup does itself</h3>
+<p class=mut>No typing commands. <b>Run on this PC</b> buttons open PowerShell — click Yes on the Administrator prompt. <b>Script</b> buttons download/copy a ready file for the other machine. Everything is scoped to your LAN / this PC, and STEP 5 has <b>Reverse / Undo</b> to put it all back.</p>
+<p><button onclick="applyRun('firewall-allow')">▶ Apply: allow audit ports on this PC</button>
+<button class=ghost onclick="applyScript('mikrotik')">📋 Copy MikroTik setup script</button>
+<button class=ghost onclick="applyDownload('mikrotik')">⬇ MikroTik script</button>
+<button class=ghost onclick="applyDownload('winrm-enable')">⬇ Endpoint WinRM script</button>
+<button class=ghost onclick="applyDownload('linux-ssh')">⬇ Linux SSH script</button></p>
+<div id=applyout></div></div>
 <button onclick=deepaudit()>Grant full access &amp; deep audit</button><div id=deepout></div></section>
 <div class=wnav><span></span><span><button class=ghost onclick="goStep(2,true)">Skip access (scan only)</button>
 <button class=next onclick=step1next()>Continue to scan →</button></span></div></div>
@@ -2290,7 +2344,7 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 <button class=next onclick=goStep(4)>Continue: inputs + auto-check →</button></div></div>
 <div class=wstep id=step4>
 <section class=card><h2 style="margin-top:0">STEP 4 — Inputs for auto-check (all items)</h2>
-<p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Each group has a <b>📘 step-by-step guide (Bengali+English)</b> — how to create the M365 app registration/API key, AD bind user, enable WinRM, CCTV/NAS/Wi-Fi login and syslog, which value goes in which field, and how to remove the access after. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
+<p class=mut>The router alone cannot see EDR on every PC, AD/M365 MFA, SIEM logs, CCTV firmware, NAS snapshots or Wi-Fi security — so the wizard <b>asks for every input needed</b>, auto-checks with read-only logins (memory only, never stored/logged/reported), and only then builds the report. Each group has a <b>⚡ Apply button</b> (setup runs itself / ready script) and a <b>📘 step-by-step guide in simple English</b> — how to create the M365 app registration/API key, AD bind user, enable WinRM, CCTV/NAS/Wi-Fi login and syslog, which value goes in which field, and how to remove the access after. Give what you have, <b>skip</b> what you don't — skipped items stay <b>NOT VERIFIED</b>, never counted safe.</p>
 <div id=gatebar></div>
 <div id=inputgroups></div>
 <p><button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);padding:.75rem 1.4rem" onclick=runAutoChecks()>▶ Run auto-checks with these inputs</button>
@@ -2311,6 +2365,10 @@ tr.tcp td{background:#eef6ff}tr.udp td{background:#fff4e0}tr.dns td{background:#
 
 <button class=next style="background:linear-gradient(90deg,#0f6cbd,#16794c);font-size:1.05rem;padding:.8rem 1.6rem" onclick=report()>📄 Build final report</button>
 <div class=bar><div class=fill id=rfill></div></div><p id=rmsg></p><div id=out></div></section>
+<section class=card><h2 style="margin-top:0">↩ Reverse / Undo — put everything back</h2>
+<p class=mut>One click reverses every Apply change: <b>this PC</b> WinRM off + audit firewall rules removed, honeypot/syslog listeners stopped, <b>MikroTik</b> Traffic Flow off + www-ssl/api-ssl disabled (uses the STEP 1 login if filled; WinBox/SSH stay working). Endpoint PCs get a one-click undo script. A log of every Apply/Reverse action is shown.</p>
+<button onclick=reverseAll() style="background:#b00020">↩ Reverse all Apply changes</button>
+<div id=reverseout></div></section>
 <div class=wnav><button class=ghost onclick=goStep(4)>← Back: questions</button>
 <button class=ghost onclick="goStep(1,true)">↻ New audit</button></div></div>
 <script>
@@ -2394,17 +2452,42 @@ window._auto=null;window._autoDone=new Set();
 function guideHtml(g){
  const gd=g.guide;if(!gd)return '';
  const list=(arr,tag)=>'<'+tag+'>'+(arr||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</'+tag+'>';
- return `<details class=guidebox><summary>📘 ধাপে ধাপে গাইড / Step-by-step guide — ${esc(gd.title)}</summary>
- <p><b>কেন / Why:</b> ${esc(gd.why)}</p>
- <p><b>কে করবেন / Who:</b> ${esc(gd.who)}<br><b>সময় / Time:</b> ${esc(gd.time)}</p>
+ return `<details class=guidebox><summary>📘 Step-by-step guide — ${esc(gd.title)}</summary>
+ <p><b>Why:</b> ${esc(gd.why)}</p>
+ <p><b>Who:</b> ${esc(gd.who)}<br><b>Time:</b> ${esc(gd.time)}</p>
  ${(gd.sections||[]).map(sec=>`<h4>${esc(sec.heading)}</h4>${list(sec.steps,'ol')}`
    +((sec.code||[]).length?`<pre>${esc(sec.code.join('\n'))}</pre><button class=ghost type=button onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent);this.textContent='Copied ✓'">Copy commands</button>`:'')).join('')}
- <h4>কোন field-এ কী বসাবেন / What goes in each field</h4>${list(gd.fill,'ul')}
- <h4>যাচাই / Verify</h4>${list(gd.verify,'ul')}
- <h4>সমস্যা হলে / Troubleshooting</h4>${list(gd.trouble,'ul')}
- <h4>নিরাপত্তা / Safety</h4>${list(gd.safety,'ul')}
+ <h4>What goes in each field</h4>${list(gd.fill,'ul')}
+ <h4>Verify</h4>${list(gd.verify,'ul')}
+ <h4>Troubleshooting</h4>${list(gd.trouble,'ul')}
+ <h4>Safety</h4>${list(gd.safety,'ul')}
  </details>`;
 }
+/* v9 one-click Apply + Reverse/Undo */
+const APPLY_BY_GROUP={endpoint:`<button onclick="applyDownload('winrm-enable')">⚡ Apply: download WinRM script for each PC</button> <button class=ghost onclick="applyRun('winrm-enable')">▶ Run WinRM setup on THIS PC</button> <button class=ghost onclick="applyDownload('linux-ssh')">⬇ Linux SSH script</button>`,
+identity:`<button onclick="window.open('https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade','_blank')">⚡ Apply: open Microsoft Entra (app registration)</button> <span class=mut>Admin signs in + OTP there; tool never sees it.</span>`,
+siem:`<button onclick="applyRun('firewall-allow')">⚡ Apply: allow syslog/NetFlow ports on this PC</button>`,
+cctv:`<button class=ghost onclick="fillTargets('cctv',[554])">⚡ Apply: auto-fill cameras from scan</button>`,
+backup:`<span class=mut>⚡ No setup to run — just enter the NAS login below (read-only).</span>`,
+wifi:`<span class=mut>⚡ No setup to run — enter the controller local-admin login below.</span>`};
+function applyButtons(gid){return '<p>'+(APPLY_BY_GROUP[gid]||'')+'</p><div id="applyout_'+gid+'"></div>';}
+function applyShow(html){['applyout'].forEach(id=>{const e=document.getElementById(id);if(e)e.innerHTML=html;});}
+async function applyRun(action){
+ if(!confirm('Apply now? This changes THIS PC only (scoped to your LAN). You can reverse it in STEP 5.'))return;
+ applyShow('<p>Applying… click Yes on the Administrator (UAC) prompt.</p>');
+ const s=await (await fetch('/api/apply/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,confirm:true})})).json();
+ applyShow('<div class='+(s.ok?'':'alert')+'><p>'+esc(s.message||s.error||'done')+'</p></div>');}
+function applyDownload(name){window.location='/api/apply/script/'+name+'?pc='+encodeURIComponent('__PCIP__')+'&router='+encodeURIComponent(document.getElementById('dip').value||'192.168.13.1');}
+async function applyScript(name){
+ const t=await (await fetch('/api/apply/script/'+name+'?pc='+encodeURIComponent('__PCIP__')+'&router='+encodeURIComponent(document.getElementById('dip').value||'192.168.13.1'))).text();
+ await navigator.clipboard.writeText(t);
+ applyShow('<p>✅ Script copied. Paste it in WinBox &gt; New Terminal and press Enter, then run Deep audit.</p><pre>'+esc(t)+'</pre>');}
+async function reverseAll(){
+ if(!confirm('Reverse ALL Apply changes? WinRM off + audit firewall rules removed on this PC, honeypot/syslog stopped, MikroTik Traffic Flow + www-ssl/api-ssl off (if login above is filled). WinBox stays working.'))return;
+ const o=document.getElementById('reverseout');o.innerHTML='<p>Reversing… click Yes on the Administrator prompt if it appears.</p>';
+ const s=await (await fetch('/api/apply/reverse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:true,router_ip:document.getElementById('dip').value,username:document.getElementById('duser').value,password:document.getElementById('dpass').value})})).json();
+ o.innerHTML='<h3>↩ Reverse log</h3><ul>'+(s.log||[]).map(x=>'<li>'+esc(typeof x==='string'?x:(x.time+' — '+x.event+': '+x.detail))+'</li>').join('')+'</ul>'
+  +'<p>Endpoint PCs: run <button class=ghost onclick="applyDownload(\'winrm-disable\')">⬇ winrm-disable.ps1</button> on each PC where you ran the WinRM script. MikroTik without API: <button class=ghost onclick="applyDownload(\'mikrotik-undo\')">⬇ mikrotik-undo.rsc</button> paste in WinBox Terminal.</p>';}
 function renderInputGroups(){
  const box=document.getElementById('inputgroups');if(!box)return;
  box.innerHTML=INPUT_GROUPS.map(g=>`<details class=guide ${g.id==='endpoint'?'open':''}>
@@ -2415,6 +2498,7 @@ function renderInputGroups(){
   ${g.fields.map(f=>`<label>${esc(f.label)} <input id="in_${g.id}_${f.key}" ${f.secret?'type=password autocomplete=off':''} value="${esc(f.default||'')}" size=34></label><br>`).join('')}
   ${g.id==='endpoint'?'<button class=ghost onclick=fillTargets(\'endpoint\',[22,5985,5986,445,3389])>Auto-fill targets from scan</button>':''}
   ${g.id==='cctv'?'<button class=ghost onclick=fillTargets(\'cctv\',[554])>Auto-fill targets from scan</button>':''}
+  ${applyButtons(g.id)}
   ${g.id==='siem'?'<button class=ghost onclick=syslogStart()>▶ Start syslog listener</button> <button class=ghost onclick=syslogStop()>Stop</button> <button class=ghost onclick=syslogStatus()>Listener status</button><div id=syslogout></div>':''}
   <label><input type=checkbox id="skip_${g.id}"> Skip this group (items stay NOT VERIFIED)</label>
   <div id="gout_${g.id}"></div></details>`).join('');
@@ -2681,6 +2765,24 @@ class Handler(BaseHTTPRequestHandler):
             page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
                     .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)).replace("__PCIP__", ip).replace("__INPUT_GROUPS__", json.dumps(INPUT_GROUPS)))
             self._send(page, "text/html; charset=utf-8")
+        elif self.path.startswith("/api/apply/script/"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            name = urlparse(self.path).path.rsplit("/",1)[-1]
+            got = get_script(name, (q.get("pc") or [local_ip()])[0],
+                             (q.get("router") or [""])[0]) if get_script else None
+            if not got:
+                self._send('{"error":"unknown script"}', code=404)
+            else:
+                fname, ctype, text = got
+                if log_apply: log_apply("script-download", fname)
+                data = text.encode()
+                self.send_response(200); self.send_header("Content-Type", ctype)
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(data))); self.end_headers()
+                self.wfile.write(data)
+        elif self.path == "/api/apply/log":
+            self._send(json.dumps({"log": APPLY_LOG}))
         elif self.path == "/api/input-groups":
             self._send(json.dumps({"groups":INPUT_GROUPS,"count":len(INPUT_GROUPS)}))
         elif self.path == "/api/modules":
@@ -2715,6 +2817,35 @@ class Handler(BaseHTTPRequestHandler):
                         JOBS[job].update(message=f"error: {e}", done=True)
                 threading.Thread(target=run, daemon=True).start()
                 self._send(json.dumps({"job":job}))
+            elif self.path == "/api/apply/run":
+                if not apply_local:
+                    return self._send(json.dumps({"ok":False,"error":"apply unavailable"}), code=500)
+                res = apply_local(body.get("action",""), confirm=bool(body.get("confirm")))
+                if log_apply: log_apply("apply-run", f"{body.get('action')} ok={res.get('ok')}")
+                self._send(json.dumps(res))
+            elif self.path == "/api/apply/reverse":
+                if not body.get("confirm"):
+                    return self._send(json.dumps({"ok":False,"needs_confirm":True,
+                        "error":"confirmation required"}), code=400)
+                log = []
+                try:
+                    HONEYPOT.stop(); log.append("Honeypot: stopped")
+                except Exception: pass
+                try:
+                    SYSLOG.stop(); log.append("Syslog listener: stopped")
+                except Exception: pass
+                res = reverse_local(confirm=True) if reverse_local else {"ok":False,"error":"reverse unavailable"}
+                log.append(res.get("message") or res.get("error") or "this PC reversed")
+                if body.get("router_ip") and body.get("username"):
+                    mk = mikrotik_reverse(body.get("router_ip"), body.get("username"),
+                                          body.get("password",""))
+                    log += ["MikroTik " + str(body.get("router_ip")) + ": " + x for x in mk["log"]]
+                else:
+                    log.append("MikroTik: no STEP 1 login filled - use the mikrotik-undo.rsc script in WinBox Terminal.")
+                body = None  # drop credential references
+                if log_apply: log_apply("reverse-all", "; ".join(log)[:300])
+                self._send(json.dumps({"ok":True,"log":log + [
+                    f"{e['time']} — {e['event']}: {e['detail']}" for e in APPLY_LOG]}))
             elif self.path == "/api/install-paramiko":
                 self._send(json.dumps(install_paramiko()))
             elif self.path == "/api/login-check":
@@ -2833,7 +2964,7 @@ def main(argv=None):
     php.add_argument("--authorized",action="store_true"); php.add_argument("--consent-owner",required=True)
     php.add_argument("--ports",default="2222,2323,8081,33890"); php.add_argument("--duration",type=int,default=60)
     pin = sub.add_parser("inputs", help="list inputs the wizard asks for auto-check (v8)")
-    pg = sub.add_parser("guides", help="step-by-step preparation guides (Bengali+English) for every input group")
+    pg = sub.add_parser("guides", help="step-by-step preparation guides (simple English) for every input group")
     pg.add_argument("group", nargs="?", default="", help="mikrotik/endpoint/identity/siem/cctv/backup/wifi (blank = all)")
     psy = sub.add_parser("syslog", help="SIEM syslog listener on this PC (metadata only)")
     psy.add_argument("--authorized",action="store_true"); psy.add_argument("--consent-owner",required=True)

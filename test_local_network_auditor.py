@@ -420,7 +420,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"8.2.0")
+        self.assertEqual(m.VERSION,"9.0.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -521,7 +521,7 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"8.2.0")
+        self.assertEqual(m.VERSION,"9.0.0")
 
 
 class V8AutoCheckTests(unittest.TestCase):
@@ -693,7 +693,7 @@ class V8AutoCheckTests(unittest.TestCase):
 
 
 class V81GuideTests(unittest.TestCase):
-    def test_every_group_has_bilingual_step_guide(self):
+    def test_every_group_has_english_step_guide(self):
         self.assertEqual(m.GUIDE_ORDER,
             ["mikrotik","endpoint","identity","siem","cctv","backup","wifi"])
         for gid in m.GUIDE_ORDER:
@@ -703,8 +703,9 @@ class V81GuideTests(unittest.TestCase):
                 self.assertTrue(g[k], (gid,k))
             self.assertTrue(all(sec["steps"] for sec in g["sections"]))
             text=m.guide_text(gid)
-            self.assertIn("কেন / Why",text); self.assertIn("যাচাই / Verify",text)
-            self.assertIn("সমস্যা হলে / Troubleshooting",text)
+            self.assertIn("Why:",text); self.assertIn("Verify:",text)
+            self.assertIn("Troubleshooting:",text)
+            self.assertFalse(any("\u0980"<=c<="\u09ff" for c in text), gid)
         for g in m.INPUT_GROUPS:
             self.assertEqual(g["guide"]["title_en"],
                              m.GUIDES[g["id"]]["title_en"])
@@ -726,9 +727,71 @@ class V81GuideTests(unittest.TestCase):
         self.assertEqual(m.guide_text("bogus"),"")
     def test_guides_in_wizard_page_and_cli(self):
         page=m.PAGE
-        for n in ["guideHtml","guidebox","ধাপে ধাপে গাইড / Step-by-step guide",
-                  "Copy commands","কোন field-এ কী বসাবেন"]:
+        for n in ["guideHtml","guidebox","Step-by-step guide",
+                  "Copy commands","What goes in each field"]:
             self.assertIn(n,page)
         self.assertEqual(m.main(["guides","identity"]),0)
         self.assertEqual(m.main(["guides","bogus"]),2)
-        self.assertEqual(m.VERSION,"8.2.0")
+        self.assertEqual(m.VERSION,"9.0.0")
+
+
+class V9ApplyReverseTests(unittest.TestCase):
+    def test_scripts_ready_to_run(self):
+        import auditor_apply as ap
+        fn,ct,winrm=ap.get_script("winrm-enable")
+        self.assertEqual(fn,"winrm-enable.ps1")
+        for n in ["RunAs","Set-NetConnectionProfile","Enable-PSRemoting",
+                  "LocalSubnet","DONE"]:
+            self.assertIn(n,winrm)
+        _,_,mt=ap.get_script("mikrotik","192.168.13.41","192.168.13.1")
+        for n in ["lna-ca","certificate=lna-local","192.168.13.41/32",
+                  "traffic-flow target add","disable telnet,ftp,www,api"]:
+            self.assertIn(n,mt)
+        _,_,undo=ap.get_script("mikrotik-undo","192.168.13.41")
+        self.assertIn("traffic-flow set enabled=no",undo)
+        self.assertIn("disable www-ssl,api-ssl",undo)
+        self.assertIsNone(ap.get_script("rm -rf"))
+    def test_apply_allowlist_confirm_and_windows_gate(self):
+        import auditor_apply as ap
+        self.assertFalse(ap.apply_local("evil; rm",confirm=True)["ok"])
+        self.assertTrue(ap.apply_local("firewall-allow")["needs_confirm"])
+        r=ap.apply_local("firewall-allow",confirm=True,system="Linux")
+        self.assertFalse(r["ok"]); self.assertIn("script",r)
+        calls=[]
+        r=ap.apply_local("firewall-allow",confirm=True,system="Windows",
+                         runner=lambda a: calls.append(a))
+        self.assertTrue(r["ok"]); self.assertEqual(calls[0][0],"powershell")
+        self.assertIn("RunAs",calls[0][-1])
+    def test_reverse_local_and_log(self):
+        import auditor_apply as ap
+        self.assertTrue(ap.reverse_local()["needs_confirm"])
+        calls=[]
+        r=ap.reverse_local(confirm=True,system="Windows",
+                           runner=lambda a: calls.append(a))
+        self.assertTrue(r["ok"]); self.assertIn("Disable-PSRemoting",calls[0][-1])
+        self.assertTrue(any(e["event"]=="reverse-local" for e in r["log"]))
+    def test_mikrotik_reverse_order_api_ssl_last(self):
+        cmds=[]
+        class FakeAPI:
+            def __init__(s,*a): pass
+            def login(s): return True
+            def command(s,c,attrs=None):
+                cmds.append(c)
+                if c=="/ip/service/print":
+                    return [{"name":"www-ssl",".id":"*1"},
+                            {"name":"api-ssl",".id":"*2"}]
+                return []
+            def close(s): pass
+        r=m.mikrotik_reverse("192.168.13.1","admin","pw",
+                             api_factory=lambda *a: FakeAPI())
+        self.assertTrue(r["ok"])
+        self.assertEqual(cmds[0],"/ip/traffic-flow/set")
+        self.assertTrue(any("api-ssl: disabled" in x for x in r["log"]))
+        self.assertFalse(m.mikrotik_reverse("8.8.8.8","a","b")["ok"])
+    def test_page_english_only_with_apply_and_reverse(self):
+        page=m.PAGE
+        self.assertFalse(any("\u0980"<=c<="\u09ff" for c in page))
+        for n in ["One-click Apply","applyRun('firewall-allow')",
+                  "Copy MikroTik setup script","Reverse all Apply changes",
+                  "reverseAll()","applyButtons","entra.microsoft.com"]:
+            self.assertIn(n,page)

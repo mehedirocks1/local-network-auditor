@@ -10,7 +10,7 @@ MODULE = ModuleDef(
     name='AI Security Analyst',
     weight=3,
     checks=(
-        Check(key='analyst', label='Bangla/English Q&A', severity='low', fix='Rule-based analyst'),
+        Check(key='analyst', label='English Q&A', severity='low', fix='Rule-based analyst'),
         Check(key='evidence', label='Evidence-linked answers', severity='medium', fix='Cite findings'),
     ),
 )

@@ -1,4 +1,4 @@
-# Local Network Auditor v8.2 — by Infrizo IT Solutions
+# Local Network Auditor v9.0 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -9,17 +9,33 @@ Authorized, defensive audit of **your own** network, aligned with
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
 
+## v9.0 — one-click Apply, English-only UI, Reverse/Undo
+
+Nobody should have to type setup commands. Every setup step now has an
+**⚡ Apply** button: on the Windows audit PC it runs itself (one
+Administrator/UAC Yes — firewall allow for NetFlow/syslog/honeypot,
+WinRM enable); for other machines it hands over a ready script
+(MikroTik one-paste terminal script incl. certificate creation,
+endpoint `winrm-enable.ps1` self-elevating, Linux SSH script) or opens
+Microsoft Entra for the M365 app registration. Actions are a fixed
+allowlist — the browser can never send a command — and scoped to the
+LAN / audit PC /32. UI and guides are **simple English only**.
+STEP 5 ends with **↩ Reverse / Undo**: one click reverses everything
+(WinRM off, audit firewall rules removed, honeypot/syslog stopped,
+MikroTik Traffic Flow + www-ssl/api-ssl off via API, WinBox untouched)
+with a full Apply/Reverse log; endpoint/MikroTik undo scripts included.
+
 ## v8.2 — private-IP paste fix
 - MikroTik full-access audit no longer refuses `192.168.13.1` when pasted
   with a trailing space, as a URL (`https://192.168.13.1:443/`), with a
   port/CIDR suffix, or with Bengali digits — target IP is normalized first.
   Public IPs are still refused.
 
-## v8.1 — step-by-step guide inside every input group (Bengali+English)
+## v8.1 — step-by-step guide inside every input group
 
 "Give me an M365 API key" is useless if nobody knows how to make one — so
 every STEP 4 input group (and the STEP 1 MikroTik access) now carries a
-**📘 ধাপে ধাপে গাইড / Step-by-step guide**: why the input is needed, who
+**📘 Step-by-step guide**: why the input is needed, who
 must do it, the exact clicks/commands (M365 app registration + client
 secret + Graph read-only permissions + admin consent — no OTP for the
 tool; AD read-only bind user; WinRM/OpenSSH enable per PC or via GPO;
