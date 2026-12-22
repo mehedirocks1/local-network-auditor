@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Network Auditor v1.2.0 — authorized defensive LAN audit.
+"""Local Network Auditor v2.0.0 — authorized defensive LAN audit.
 
 Discovers devices on your OWN private subnet, fingerprints routers /
 firewalls / MikroTik by open ports and safe banners, optionally logs in
@@ -17,12 +17,12 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.2.0"
+VERSION = "2.0.0"
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
  8080:"HTTP-alt",8291:"WinBox/MikroTik",8443:"HTTPS-alt",
- 8728:"MikroTik API",8729:"MikroTik API-SSL",9100:"Printer",
+ 8728:"MikroTik API",8729:"MikroTik API-SSL",9100:"Printer",135:"MS-RPC",139:"NetBIOS",389:"LDAP",636:"LDAPS",5985:"WinRM-HTTP",5986:"WinRM-HTTPS",69:"TFTP",111:"RPCbind",2049:"NFS",
  27017:"MongoDB",6379:"Redis",5432:"PostgreSQL"}
 RISKY = {21:"FTP sends credentials in clear text",23:"Telnet is clear text — disable",
  161:"SNMP may expose device data (check community string)",
@@ -30,7 +30,7 @@ RISKY = {21:"FTP sends credentials in clear text",23:"Telnet is clear text — d
  5900:"VNC exposed — restrict",7547:"TR-069 CPE management exposed",
  3306:"Database port reachable",5432:"Database port reachable",
  6379:"Redis reachable — must require auth",27017:"MongoDB reachable — must require auth",
- 8291:"WinBox management reachable — restrict to admin VLAN",
+ 8291:"WinBox management reachable — restrict to admin VLAN",135:"MS-RPC reachable — lateral-movement surface, restrict",139:"NetBIOS reachable — legacy, disable if unused",389:"LDAP clear-text — use LDAPS",5985:"WinRM HTTP reachable — restrict to admin hosts, prefer HTTPS",69:"TFTP clear-text — disable or restrict",2049:"NFS reachable — restrict exports by host",
  8728:"MikroTik API (plain) reachable — prefer API-SSL / restrict source"}
 # Small OUI hint table (first 3 MAC bytes, lowercase, no separators)
 OUI = {"4c5e0c":"MikroTik","d4ca6d":"MikroTik","6c3b6b":"MikroTik",
@@ -64,6 +64,16 @@ CONTROLS = [  # id, title, weight, fix, cisa-ref, scannable?
  ("physical","Physical security (locked rack/room, CCTV)",3,"Lock network gear, restrict visitor access","CPG 5",False),
  ("ir_plan","Incident response plan + contacts",3,"One-page plan: who to call, how to isolate","CPG 5",False),
  ("training","User security awareness training",2,"Phishing/OTP training for all staff","CPG 5",False),
+ ("nac_8021x","802.1X / NAC on wired + Wi-Fi ports",4,"Deploy 802.1X (RADIUS) or MAC-auth + quarantine VLAN for unknown devices","CPG 2",False),
+ ("host_firewall","Host firewall on every endpoint (inbound default-deny)",4,"Enable Windows/macOS/Linux host firewall, block SMB/RDP/WinRM from user VLANs","CPG 2",False),
+ ("smb_hardening","SMBv1 disabled + SMB signing required",5,"Disable SMBv1 everywhere (worm vector), require SMB signing, block 445 between workstations","CPG 2 / #StopRansomware",True),
+ ("autorun_usb","Autorun/AutoPlay disabled + USB device control",3,"Disable AutoRun, block unknown USB storage, scan removable media","CPG 2",False),
+ ("laps_credguard","Unique local-admin passwords (LAPS) + Credential Guard/LSA protection",4,"LAPS or equivalent so one stolen local-admin hash cannot hop to every PC","CPG 2",False),
+ ("tls_modern","TLS 1.2+ only on web/admin services (no SSLv3/TLS1.0/1.1)",3,"Disable legacy TLS on firewall, NAS, printers and web servers","CPG 2",True),
+ ("snmpv3","SNMPv3 only (no v1/v2c community strings)",3,"Migrate monitoring to SNMPv3 authPriv, remove public/private communities","CPG 2",True),
+ ("dnssec_doh","DNSSEC validation + encrypted DNS policy (DoH/DoT controlled)",2,"Validate DNSSEC at resolver, control unmanaged DoH bypass","CPG 2",False),
+ ("endpoint_coverage","Endpoint protection coverage verified on 100% of devices",5,"EDR/AV agent healthy + tamper-protected on every PC/server, alert on offline agents","CPG 3",False),
+ ("segmentation_test","Segmentation tested (user VLAN cannot reach servers/CCTV/admin)",4,"Test from a user device: SMB/RDP/WinRM/SSH to servers and CCTV must fail","CPG 2",True),
 ]
 SSH_ALLOWLIST = ["/system resource print","/system identity print",
  "/ip firewall filter print count-only","/ip service print",
@@ -186,7 +196,7 @@ def discover(cidr, progress=None, max_hosts=254):
         raise ValueError("Only private/loopback networks may be scanned")
     hosts = [str(h) for h in net.hosts()][:max_hosts]
     macs = arp_table(); devices = []; done = 0; lock = threading.Lock()
-    quick = [22,23,53,80,161,443,445,554,3389,7547,8080,8291,8443,8728,8729,9100]
+    quick = [21,22,23,53,69,80,135,139,161,389,443,445,554,636,1723,2049,3306,3389,5900,5985,5986,6379,7547,8080,8291,8443,8728,8729,9100]
     def check(ip):
         nonlocal done
         open_ports, text = scan_host(ip, quick)
@@ -274,6 +284,195 @@ def ssh_check(ip, username, password):
         client.close()
     return {"ok":True,"findings":findings}
 
+# ---------------- v2: lateral movement / worm / protocols / endpoint ----------------
+LATERAL_PORTS = {445:"SMB",3389:"RDP",5985:"WinRM-HTTP",5986:"WinRM-HTTPS",22:"SSH",135:"MS-RPC",139:"NetBIOS",5900:"VNC"}
+INSECURE_PORTS = {21:"FTP (clear-text)",23:"Telnet (clear-text)",69:"TFTP (clear-text)",80:"HTTP (clear-text)",161:"SNMP (check v1/v2c)",389:"LDAP (clear-text)",5985:"WinRM-HTTP",8728:"MikroTik API (plain)"}
+
+def _ans(answers, cid):
+    return str((answers or {}).get(cid, "no")).lower()
+
+def lateral_movement_risk(devices, answers=None):
+    """Can an attacker hop PC-to-PC? Exposure count + flat-network factors.
+    Defensive estimate only: no exploitation, no credential use."""
+    exposed = []
+    for d in devices or []:
+        hits = [LATERAL_PORTS[p] for p in d.get("open_ports", []) if p in LATERAL_PORTS]
+        if hits:
+            exposed.append({"ip": d.get("ip",""), "type": d.get("type",""), "services": hits})
+    hosts = max(len(devices or []), 1)
+    # ordered hop pairs among exposed hosts (upper-bound blast radius)
+    hop_pairs = len(exposed) * max(len(exposed) - 1, 0)
+    score = min(60, round(60 * len(exposed) / hosts)) if exposed else 0
+    factors = []
+    if exposed:
+        factors.append(f"{len(exposed)} of {len(devices or [])} devices expose hop services "
+                       f"(SMB/RDP/WinRM/SSH/MS-RPC) = up to {hop_pairs} PC-to-PC paths")
+    if _ans(answers,"vlan") != "yes":
+        score += 15; factors.append("No proven VLAN segmentation — flat network, one foothold reaches all")
+    if _ans(answers,"host_firewall") != "yes":
+        score += 10; factors.append("Host firewall not confirmed default-deny between workstations")
+    if _ans(answers,"laps_credguard") != "yes":
+        score += 10; factors.append("Unique local-admin passwords (LAPS) not confirmed — pass-the-hash hop risk")
+    if _ans(answers,"segmentation_test") != "yes":
+        score += 5; factors.append("Segmentation never tested from a user device")
+    score = min(score, 100)
+    level = "critical" if score >= 75 else "high" if score >= 50 else "medium" if score >= 25 else "low"
+    return {"risk_score": score, "level": level, "exposed_hosts": exposed,
+            "hop_pairs_upper_bound": hop_pairs, "factors": factors,
+            "fix": "Block SMB/RDP/WinRM/SSH between workstation VLANs, host-firewall default-deny, "
+                   "LAPS unique local-admin passwords, admin jump host + MFA, then re-test hops."}
+
+def worm_propagation_risk(devices, answers=None):
+    """Worm/ransomware self-spread readiness (WannaCry/NotPetya pattern)."""
+    smb_hosts = [d.get("ip","") for d in devices or [] if 445 in d.get("open_ports", [])]
+    score, factors = 0, []
+    if smb_hosts:
+        score += min(35, 10 + 5 * len(smb_hosts))
+        factors.append(f"SMB (445) open on {len(smb_hosts)} device(s): {', '.join(smb_hosts[:8])}")
+    if _ans(answers,"smb_hardening") != "yes":
+        score += 25; factors.append("SMBv1 disabled + signing not confirmed — classic worm vector")
+    if _ans(answers,"autorun_usb") != "yes":
+        score += 10; factors.append("Autorun/USB control not confirmed — removable-media spread path")
+    if _ans(answers,"patching") != "yes":
+        score += 15; factors.append("Patching SLA not confirmed — unpatched SMB/RDP services spread worms")
+    if _ans(answers,"edr") != "yes" or _ans(answers,"endpoint_coverage") != "yes":
+        score += 10; factors.append("EDR coverage not verified on 100% of endpoints")
+    if _ans(answers,"vlan") != "yes":
+        score += 5; factors.append("Flat network lets a worm reach servers, CCTV and backups")
+    score = min(score, 100)
+    level = "critical" if score >= 75 else "high" if score >= 50 else "medium" if score >= 25 else "low"
+    return {"risk_score": score, "level": level, "smb_hosts": smb_hosts, "factors": factors,
+            "fix": "Disable SMBv1, require SMB signing, block 445 workstation-to-workstation, "
+                   "disable AutoRun, patch KEV first, EDR everywhere, immutable backups."}
+
+def protocol_findings(devices, answers=None, tls_results=None, snmp_results=None):
+    findings = []
+    for d in devices or []:
+        for p in d.get("open_ports", []):
+            if p in INSECURE_PORTS:
+                findings.append({"ip": d.get("ip",""), "port": p, "protocol": INSECURE_PORTS[p],
+                                 "severity": "high" if p in (23,21,69) else "medium",
+                                 "fix": "Replace with encrypted equivalent (SSH/SFTP/HTTPS/LDAPS/SNMPv3) or restrict to admin VLAN."})
+    for ip, versions in (tls_results or {}).items():
+        legacy = [v for v in versions if v in ("TLSv1","TLSv1.1","SSLv3")]
+        if legacy:
+            findings.append({"ip": ip, "port": 443, "protocol": "Legacy TLS " + "/".join(legacy),
+                             "severity": "high", "fix": "Disable TLS below 1.2 on this service."})
+        elif versions:
+            findings.append({"ip": ip, "port": 443, "protocol": "TLS " + "/".join(versions),
+                             "severity": "low", "fix": "Modern TLS only — keep monitoring certificate expiry."})
+    for ip, ok in (snmp_results or {}).items():
+        if ok:
+            findings.append({"ip": ip, "port": 161, "protocol": "SNMP v1/v2c answered (community accepted)",
+                             "severity": "high", "fix": "Disable SNMPv1/v2c, move to SNMPv3 authPriv."})
+    checks = [("nac_8021x","802.1X/NAC"),("tls_modern","TLS 1.2+ only"),("snmpv3","SNMPv3 only"),
+              ("dnssec_doh","DNSSEC + controlled DoH/DoT"),("wifi","WPA3/WPA2-Enterprise Wi-Fi")]
+    for cid, label in checks:
+        if _ans(answers, cid) != "yes":
+            findings.append({"ip": "-", "port": "-", "protocol": label + " not confirmed",
+                             "severity": "medium", "fix": dict((c[0],c[3]) for c in CONTROLS)[cid]})
+    return findings
+
+def check_tls_versions(ip, port=443, timeout=3):
+    """Which TLS versions does a private-IP service accept? Handshake only."""
+    if not is_private(ip):
+        return []
+    supported = []
+    for name, ver in (("TLSv1", ssl.TLSVersion.TLSv1), ("TLSv1.1", ssl.TLSVersion.TLSv1_1),
+                      ("TLSv1.2", ssl.TLSVersion.TLSv1_2), ("TLSv1.3", ssl.TLSVersion.TLSv1_3)):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+            ctx.minimum_version = ver; ctx.maximum_version = ver
+            with socket.create_connection((ip, port), timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=ip):
+                    supported.append(name)
+        except Exception:
+            pass
+    return supported
+
+def snmp_v2c_probe(ip, community="public", timeout=2):
+    """True if SNMP v1/v2c answers a sysDescr GET. Authorized private IPs only."""
+    if not is_private(ip):
+        return False
+    # Minimal SNMPv2c GetRequest: community + OID 1.3.6.1.2.1.1.1.0 (sysDescr)
+    comm = community.encode()
+    pdu = bytes([0x30,0x1c,0x02,0x01,0x01,0x04,len(comm)]) + comm + bytes(
+        [0xa0,0x0e,0x02,0x01,0x01,0x02,0x01,0x00,0x02,0x01,0x00,
+         0x30,0x0a,0x30,0x08,0x06,0x06,0x2b,0x06,0x01,0x02,0x01,0x01])
+    # fix outer length
+    pdu = bytes([0x30, len(pdu)-2]) + pdu[2:]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout); s.sendto(pdu, (ip, 161))
+            data, _ = s.recvfrom(2048)
+            return len(data) > 0
+    except OSError:
+        return False
+
+def deep_protocol_scan(devices):
+    """TLS + SNMP checks on discovered private devices (authorized audit)."""
+    tls_results, snmp_results = {}, {}
+    for d in devices or []:
+        ip = d.get("ip","")
+        if not is_private(ip):
+            continue
+        for port in (443, 8443):
+            if port in d.get("open_ports", []):
+                tls_results[ip] = check_tls_versions(ip, port)
+                break
+        if 161 in d.get("open_ports", []):
+            snmp_results[ip] = snmp_v2c_probe(ip)
+    return tls_results, snmp_results
+
+def endpoint_protection_local():
+    """Best-effort AV/EDR detection on THIS machine. Evidence, not proof
+    for other endpoints — coverage still needs the questionnaire/MDM."""
+    evidence, detected = [], []
+    known = ["crowdstrike","falcon","sentinelone","sentinel agent","defender",
+             "msmpeng","clamav","clamd","osquery","wazuh","sophos","eset",
+             "kaspersky","bitdefender","trend micro","cylance","carbon black"]
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["powershell","-NoProfile","-Command",
+                "Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,"
+                "RealTimeProtectionEnabled,AntivirusSignatureLastUpdated | Format-List"],
+                capture_output=True, text=True, timeout=20).stdout
+            if out.strip():
+                evidence.append("Windows Defender status: " + " ".join(out.split())[:300])
+                if "True" in out: detected.append("Microsoft Defender")
+            out2 = subprocess.run(["powershell","-NoProfile","-Command",
+                "Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct | "
+                "Select-Object -ExpandProperty displayName"],
+                capture_output=True, text=True, timeout=20).stdout
+            for line in out2.splitlines():
+                if line.strip():
+                    detected.append(line.strip()); evidence.append("SecurityCenter2: " + line.strip())
+        else:
+            out = subprocess.run(["ps","aux"], capture_output=True, text=True, timeout=10).stdout.lower()
+            for name in known:
+                if name in out:
+                    detected.append(name); evidence.append(f"process match: {name}")
+            for tool in ("clamd","osqueryd","wazuh-agentd"):
+                if subprocess.run(["which",tool], capture_output=True).returncode == 0:
+                    detected.append(tool); evidence.append(f"binary present: {tool}")
+    except Exception as e:
+        evidence.append(f"local query failed: {type(e).__name__}")
+    return {"detected": sorted(set(detected)), "evidence": evidence,
+            "note": "This machine only. Verify 100% fleet coverage via EDR console/MDM."}
+
+def check_license(key=None):
+    """Licensing placeholder for the commercial edition.
+    Community edition is free; Pro keys look like LNA-PRO-XXXX-XXXX-XXXX.
+    Format check only in v2.0 — replace with signed-key verification
+    before charging customers."""
+    key = (key or os.environ.get("LNA_LICENSE_KEY","")).strip().upper()
+    if re.fullmatch(r"LNA-PRO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}", key):
+        return {"edition":"Pro","licensed":True,"note":"Pro license key format accepted (placeholder verification)."}
+    return {"edition":"Community","licensed":False,
+            "note":"Community edition. Pro adds branded PDF reports, scheduled audits and multi-site rollups — contact Infrizo IT Solutions."}
+
+
 def score(answers):
     total = got = 0; missing = []
     for cid, title, weight, fix, ref, _ in CONTROLS:
@@ -289,7 +488,14 @@ def score(answers):
 def build_report(devices, answers, extra=None):
     pct, grade, missing = score(answers)
     gw, dns = gateway_dns()
+    extra = extra or {}
     return {"tool":"Local Network Auditor","version":VERSION,
+      "brand":"Infrizo IT Solutions","license":check_license(extra.get("license_key")),
+      "lateral_movement":lateral_movement_risk(devices, answers),
+      "worm_propagation":worm_propagation_risk(devices, answers),
+      "protocol_findings":protocol_findings(devices, answers,
+          extra.get("tls_results"), extra.get("snmp_results")),
+      "endpoint_local":extra.get("endpoint_local") or endpoint_protection_local(),
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
@@ -304,16 +510,125 @@ def report_html(rep):
       for d in rep["devices"]) or "<tr><td colspan=5>No devices found</td></tr>"
     miss = "".join(f"<li><b>{html.escape(m['title'])}</b> ({m['status']}) — "
                    f"{html.escape(m['fix'])} <i>[{html.escape(m['ref'])}]</i></li>"
-                   for m in rep["missing_controls"])
+                   for m in rep["missing_controls"]) or "<li>None — all controls confirmed.</li>"
+    lat = rep.get("lateral_movement", {}); worm = rep.get("worm_propagation", {})
+    def risk_block(title, r):
+        factors = "".join(f"<li>{html.escape(f)}</li>" for f in r.get("factors", [])) or "<li>No major factors.</li>"
+        return (f"<h2>{title}: {r.get('risk_score','-')}/100 "
+                f"({html.escape(str(r.get('level','-')).upper())})</h2><ul>{factors}</ul>"
+                f"<p><b>Fix:</b> {html.escape(r.get('fix',''))}</p>")
+    proto = "".join(
+      f"<tr><td>{html.escape(str(f['ip']))}</td><td>{html.escape(str(f['port']))}</td>"
+      f"<td>{html.escape(f['protocol'])}</td><td>{html.escape(f['severity'])}</td>"
+      f"<td>{html.escape(f['fix'])}</td></tr>"
+      for f in rep.get("protocol_findings", [])) or "<tr><td colspan=5>No protocol findings.</td></tr>"
+    ep = rep.get("endpoint_local", {})
     return f"""<!doctype html><html><head><meta charset=utf-8>
-<title>Local Network Audit</title><style>body{{font-family:system-ui;margin:2rem}}
-table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:.4rem}}</style></head>
-<body><h1>Local Network Audit — {rep['score_percent']}% (Grade {rep['grade']})</h1>
+<title>Infrizo Local Network Audit — {rep['score_percent']}% ({rep['grade']})</title>
+<style>body{{font-family:system-ui;margin:2rem;color:#0f172a;max-width:1000px}}
+header{{background:#0b1f3a;color:#fff;padding:1.2rem 1.5rem;border-radius:12px}}
+header .brand{{font-size:1.5rem;font-weight:800;letter-spacing:.02em}}
+header .sub{{color:#7dd3fc}} table{{border-collapse:collapse;width:100%}}
+td,th{{border:1px solid #cbd5e1;padding:.45rem;text-align:left}}
+.score{{font-size:2.6rem;font-weight:800}} @media print{{button{{display:none}}}}</style></head>
+<body><header><div class=brand>Infrizo IT Solutions</div>
+<div class=sub>Local Network Auditor v{rep['version']} · {html.escape(rep.get('license',{}).get('edition','Community'))} edition · info@infrizo.com</div></header>
+<h1>Local Network Audit Report</h1>
+<p class=score>{rep['score_percent']}% — Grade {rep['grade']}</p>
 <p>Generated {html.escape(rep['generated'])} · Gateway {html.escape(str(rep['gateway']))}
-· DNS {html.escape(', '.join(rep['dns']))}</p>
+· DNS {html.escape(', '.join(rep['dns']))} · Devices {len(rep['devices'])}</p>
+<p><b>Executive summary:</b> lateral-movement (PC-to-PC hop) risk
+{lat.get('risk_score','-')}/100, worm-propagation risk {worm.get('risk_score','-')}/100,
+{len(rep['missing_controls'])} CISA-aligned controls missing/partial.
+Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detected',[])) or 'none detected')}.</p>
+{risk_block("Lateral movement / hop risk", lat)}
+{risk_block("Worm propagation risk", worm)}
+<h2>Security protocol findings</h2>
+<table><tr><th>IP</th><th>Port</th><th>Protocol</th><th>Severity</th><th>Fix</th></tr>{proto}</table>
+<h2>Endpoint protection (audit machine)</h2>
+<p>Detected: {html.escape(', '.join(ep.get('detected',[])) or 'none')}<br>
+{html.escape('; '.join(ep.get('evidence',[])))}<br><i>{html.escape(ep.get('note',''))}</i></p>
 <h2>Devices discovered ({len(rep['devices'])})</h2>
 <table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
-<h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul></body></html>"""
+<h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul>
+<h2>Remediation roadmap</h2>
+<ol><li><b>7 days:</b> disable Telnet/FTP/SMBv1, change defaults, MFA on admin/remote, block 445/RDP between workstations.</li>
+<li><b>30 days:</b> VLAN segmentation + host firewall, EDR 100%, patching SLA, SNMPv3/TLS1.2+, LAPS.</li>
+<li><b>90 days:</b> 802.1X/NAC, central logging/SIEM, tested 3-2-1 restore, IR tabletop, re-audit.</li></ol>
+<footer><small>Authorized defensive audit only. Aligned with CISA Cybersecurity Performance Goals.
+Prepared with Infrizo IT Solutions — infrizo.com</small></footer></body></html>"""
+
+def report_pdf(rep):
+    """Branded PDF, standard library only (simple text PDF, A4)."""
+    lat = rep.get("lateral_movement", {}); worm = rep.get("worm_propagation", {})
+    lines = ["Infrizo IT Solutions", "Local Network Audit Report",
+             f"Version {rep['version']}  {rep.get('license',{}).get('edition','Community')} edition",
+             f"Generated {rep['generated']}",
+             f"Score {rep['score_percent']}%  Grade {rep['grade']}",
+             f"Gateway {rep['gateway']}  DNS {', '.join(rep['dns'])}  Devices {len(rep['devices'])}",
+             "", f"Lateral movement / hop risk: {lat.get('risk_score','-')}/100 ({lat.get('level','-')})"]
+    lines += [" - " + f for f in lat.get("factors", [])]
+    lines += ["Fix: " + lat.get("fix",""), "",
+              f"Worm propagation risk: {worm.get('risk_score','-')}/100 ({worm.get('level','-')})"]
+    lines += [" - " + f for f in worm.get("factors", [])]
+    lines += ["Fix: " + worm.get("fix",""), "", "Protocol findings:"]
+    lines += [f" - {f['ip']}:{f['port']} {f['protocol']} [{f['severity']}]"
+              for f in rep.get("protocol_findings", [])] or [" - none"]
+    lines += ["", "Devices:"]
+    lines += [f" - {d['ip']} {d['type']} ports {','.join(map(str,d['open_ports']))}"
+              for d in rep["devices"]] or [" - none found"]
+    lines += ["", "Missing controls (CISA-aligned):"]
+    lines += [f" - {m['title']} ({m['status']}): {m['fix']}" for m in rep["missing_controls"]] or [" - none"]
+    lines += ["", "Roadmap: 7d disable clear-text/SMBv1 + MFA; 30d VLAN/EDR/patching;",
+              "90d 802.1X, SIEM, tested restore, re-audit.",
+              "Authorized defensive audit only. Infrizo IT Solutions - infrizo.com"]
+    # wrap
+    wrapped = []
+    for line in lines:
+        while len(line) > 95:
+            cut = line.rfind(" ", 0, 95) or 95
+            wrapped.append(line[:cut]); line = "  " + line[cut:].lstrip()
+        wrapped.append(line)
+    def esc(t):
+        return t.replace("\\","\\\\").replace("(","\\(").replace(")","\\)") \
+                .encode("latin-1","replace").decode("latin-1")
+    pages = [wrapped[i:i+48] for i in range(0, len(wrapped), 48)] or [[]]
+    objects = []
+    def add(obj): objects.append(obj); return len(objects)
+    font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    page_ids = []
+    for page in pages:
+        stream = ["BT /F1 11 Tf 48 800 Td 14 TL"]
+        for i, line in enumerate(page):
+            size = 18 if i == 0 and page is pages[0] else 11
+            stream.append(f"/F1 {size} Tf ({esc(line)}) Tj T*")
+        stream.append("ET")
+        data = "\n".join(stream).encode("latin-1","replace")
+        content = add(f"<< /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream")
+        page_ids.append((content, None))
+    pages_obj_placeholder = len(objects) + len(page_ids) + 1
+    real_page_ids = []
+    for content, _ in page_ids:
+        real_page_ids.append(add(
+            f"<< /Type /Page /Parent {pages_obj_placeholder} 0 R /MediaBox [0 0 595 842] "
+            f"/Contents {content} 0 R /Resources << /Font << /F1 {font} 0 R >> >> >>"))
+    pages_id = add("<< /Type /Pages /Kids [" +
+                   " ".join(f"{i} 0 R" for i in real_page_ids) +
+                   f"] /Count {len(real_page_ids)} >>")
+    assert pages_id == pages_obj_placeholder
+    catalog = add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+    out = bytearray(b"%PDF-1.4\n"); offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        body = obj if isinstance(obj, bytes) else obj.encode("latin-1","replace")
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects)+1} /Root {catalog} 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
 
 # ---------------- Web UI with live progress ----------------
 JOBS = {}
@@ -433,7 +748,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.dumps(result))
             elif self.path == "/api/report":
                 rep = build_report(body.get("devices",[]), body.get("answers",{}))
-                self._send(report_html(rep), "text/html; charset=utf-8")
+                if body.get("format") == "pdf":
+                    self._send(report_pdf(rep), "application/pdf")
+                else:
+                    self._send(report_html(rep), "text/html; charset=utf-8")
             else:
                 self._send('{"error":"not found"}', code=404)
         except Exception as e:
@@ -450,11 +768,18 @@ def main(argv=None):
             p.add_argument("--bind", default="127.0.0.1"); p.add_argument("--port", type=int, default=8765)
         if name == "audit":
             p.add_argument("--answers", default=""); p.add_argument("--html", default="")
-            p.add_argument("--json", default="")
-    sub.add_parser("demo")
+            p.add_argument("--json", default=""); p.add_argument("--pdf", default="")
+            p.add_argument("--deep-protocols", action="store_true",
+                help="TLS version + SNMP v1/v2c checks on discovered devices")
+            p.add_argument("--license-key", default="")
+    pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
     if a.cmd == "demo":
-        print(report_html(build_report([], {}))); return 0
+        rep = build_report([], {})
+        if a.pdf: open(a.pdf,"wb").write(report_pdf(rep)); print("PDF:", a.pdf)
+        if a.html: open(a.html,"w").write(report_html(rep)); print("HTML:", a.html)
+        if not a.pdf and not a.html: print(report_html(rep))
+        return 0
     if not a.authorized:
         print("Refusing: pass --authorized only for networks you own / may assess.")
         return 2
@@ -470,11 +795,19 @@ def main(argv=None):
     elif a.cmd == "audit":
         answers = json.load(open(a.answers)) if a.answers else {}
         devices = discover(cidr, progress=lambda d,t,m: print(f"\r{round(100*d/t)}% {m}", end=""))
-        rep = build_report(devices, answers)
+        extra = {"license_key": a.license_key}
+        if a.deep_protocols:
+            tls_r, snmp_r = deep_protocol_scan(devices)
+            extra.update(tls_results=tls_r, snmp_results=snmp_r)
+        rep = build_report(devices, answers, extra=extra)
+        print(f"\nLateral hop risk {rep['lateral_movement']['risk_score']}/100, "
+              f"worm risk {rep['worm_propagation']['risk_score']}/100, "
+              f"edition {rep['license']['edition']}")
         print(f"\nScore {rep['score_percent']}% grade {rep['grade']}, "
               f"{len(devices)} devices, {len(rep['missing_controls'])} missing controls")
         if a.html: open(a.html,"w").write(report_html(rep))
         if a.json: open(a.json,"w").write(json.dumps(rep, indent=2))
+        if a.pdf: open(a.pdf,"wb").write(report_pdf(rep)); print("PDF:", a.pdf)
     return 0
 
 if __name__ == "__main__":

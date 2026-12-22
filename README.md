@@ -1,66 +1,88 @@
-# Local Network Auditor
+# Local Network Auditor v2.0 — by Infrizo IT Solutions
 
-Authorized, defensive audit of **your own** local network — what is
-missing: no real firewall? No VLANs? No MFA, backups, logging, UPS?
-Scored report (HTML/JSON) aligned with **CISA** guidance.
+**Can an attacker hop from one PC to every PC in your office? Is your
+network worm-proof?** Local Network Auditor answers in minutes — from a
+machine inside your own LAN, with a board-ready branded report.
 
-**Web-based + CLI, Python standard library only** (optional `paramiko`
-for SSH checks). Runs on a machine inside the LAN; scan happens locally,
-the browser is only the interface.
+Authorized, defensive audit of **your own** network, aligned with
+**CISA** Cybersecurity Performance Goals. Python standard library only
+(optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
-## Quick start (Windows / Linux / macOS)
+## What v2.0 checks
+
+- **Lateral movement / hop risk (0–100):** SMB/RDP/WinRM/SSH/MS-RPC
+  exposure per host, PC-to-PC hop-pair upper bound, flat-network,
+  host-firewall and LAPS/pass-the-hash factors, segmentation test.
+- **Worm propagation risk (0–100):** SMB hosts, SMBv1 + signing,
+  AutoRun/USB, patching, EDR coverage, flat network — the
+  WannaCry/NotPetya pattern, scored before it happens.
+- **Security protocols:** Telnet/FTP/TFTP/HTTP/LDAP clear-text,
+  **TLS version handshake check** (legacy TLS 1.0/1.1 flagged),
+  **SNMP v1/v2c probe** (move to SNMPv3), DNSSEC/DoH policy,
+  WPA3/WPA2-Enterprise, **802.1X/NAC** questionnaire.
+- **Endpoint protection:** local AV/EDR detection on the audit machine
+  (Windows Defender/SecurityCenter2, Linux EDR processes) plus
+  100%-coverage questionnaire — one unprotected PC is the entry point.
+- **Discovery + fingerprinting:** private /24 scan with live progress,
+  MikroTik/Fortinet/Palo Alto/Ubiquiti/CCTV/printer detection,
+  read-only MikroTik REST / SSH login check (credentials memory-only).
+- **31 CISA-aligned controls:** firewall, VLAN, MFA, patching/KEV,
+  3-2-1 backup, logging/SIEM, UPS, physical, IR plan and more.
+- **Branded HTML + PDF report** (Infrizo IT Solutions): executive
+  summary, risk scores, findings, 7/30/90-day remediation roadmap.
+
+## Quick start
 
 ```bash
-# 1. Download ZIP from GitHub, extract, open a terminal in the folder
-# 2. Install Python from python.org if needed (tick "Add to PATH")
+# Download ZIP, extract, terminal in the folder (Python from python.org)
 python local_network_auditor.py serve --authorized
-# 3. Open http://127.0.0.1:8765/
-```
+# open http://127.0.0.1:8765/  -> subnet e.g. 192.168.13.0/24 -> Scan
 
-CLI:
-
-```bash
-python local_network_auditor.py discover --authorized --cidr 192.168.13.0/24
+# CLI with deep protocol checks + PDF
 python local_network_auditor.py audit --authorized --cidr 192.168.13.0/24 \
-  --answers examples/sample-answers.json --html report.html --json report.json
+  --answers examples/sample-answers.json --deep-protocols \
+  --html report.html --pdf report.pdf --json report.json
+
+# Demo report, no scanning
+python local_network_auditor.py demo --pdf demo.pdf --html demo.html
 ```
 
-## v1.2 — what's new
+## Editions & licensing
 
-- **Subnet discovery**: scans your private /24, lists every device with
-  IP, MAC (from the OS ARP table), open ports and risk notes, with a
-  **live progress bar** in the web UI.
-- **Device fingerprinting**: MikroTik (WinBox 8291 / API 8728-8729),
-  Fortinet/Palo Alto firewalls, Ubiquiti, CCTV (RTSP/Hikvision/Dahua),
-  printers, Windows/Linux hosts — by ports, MAC vendor and safe banner.
-- **Login check (read-only)**: for a router/firewall/MikroTik, type the
-  username/password in the web UI. Credentials are used **once, in
-  memory only — never stored, never logged**. MikroTik checks use
-  allowlisted REST `GET`s (version, risky services, user count, firewall
-  rule count, update channel). SSH checks run only allowlisted
-  `print`/`show` commands and need optional `pip install paramiko`.
-- **Questionnaire for the unscannable**: UPS/power, physical security,
-  backup policy, training, incident plan — plus the full CISA control
-  set (asset inventory, firewall, VLAN, MFA, patching/KEV, EDR,
-  3-2-1 backup, logging/SIEM, protective DNS, WPA3, VPN+MFA...).
+| | Community | Pro |
+|---|---|---|
+| Discovery, hop/worm/protocol checks | ✅ | ✅ |
+| HTML/JSON report | ✅ | ✅ |
+| Branded PDF report | ✅ | ✅ |
+| Scheduled audits, multi-site rollup, priority support | — | ✅ |
+| Price | Free (MIT) | Contact Infrizo |
+
+Pro license keys look like `LNA-PRO-XXXX-XXXX-XXXX`
+(`--license-key` or `LNA_LICENSE_KEY`). v2.0 ships a format-check
+placeholder — signed-key verification lands before paid rollout.
+See `LICENSE-COMMERCIAL.md`. Sales: **info@infrizo.com · infrizo.com**
+
+Need the audit done for you, or the fixes implemented (firewall, VLAN,
+EDR, backup)? Infrizo IT Solutions offers managed audit + remediation.
 
 ## Safety / authorization
 
 - `--authorized` required: only networks you own or may assess.
-- Private/loopback targets only — public IPs are refused.
+- Private/loopback targets only — public IPs are refused (tested).
 - No exploitation, no credential guessing, no configuration changes.
-- Web UI binds `127.0.0.1` by default. `--bind 0.0.0.0` exposes the
-  login form to your LAN — trusted networks only, stop it when done.
+  Login checks are read-only allowlisted commands; credentials are
+  used once in memory, never stored or logged.
+- Web UI binds `127.0.0.1` by default.
 
 ## Tests
 
 ```bash
-python -m unittest -v
+python -m unittest -v   # 13 tests
 ```
 
 ## Author
 
 Mehedi Hasan — Network & Cybersecurity Professional, Dhaka.
-More tools: https://github.com/mehedirocks1
+Infrizo IT Solutions · https://github.com/mehedirocks1
 
-MIT License.
+MIT License (Community edition).
