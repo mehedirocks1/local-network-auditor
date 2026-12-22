@@ -177,21 +177,20 @@ python local_network_auditor.py demo --pdf demo.pdf --html demo.html
 
 ## Editions & licensing
 
-| | Community | Pro |
-|---|---|---|
-| Discovery, hop/worm/protocol checks | ✅ | ✅ |
-| HTML/JSON report | ✅ | ✅ |
-| Branded PDF report | ✅ | ✅ |
-| Scheduled audits, multi-site rollup, priority support | — | ✅ |
-| Price | Free (MIT) | Contact Infrizo |
+|  | Demo (no code) | Premium Enterprise (secret code) |
+| --- | --- | --- |
+| MikroTik/router/firewall deep access | ✅ | ✅ |
+| Scan, live view, NetWatch, packet table | ✅ | ✅ |
+| OSINT, honeypot, app test, hop/worm/protocol | ✅ | ✅ |
+| One-click Apply/Reverse | ✅ | ✅ |
+| Full local-network report + recommendations | ✅ | ✅ |
+| Endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-checks | — | ✅ |
+| SIEM syslog, 28 enterprise modules + scoring | — | ✅ |
+| Price | Free | Secret code free on request |
 
-Pro license keys look like `LNA-PRO-XXXX-XXXX-XXXX`
-(`--license-key` or `LNA_LICENSE_KEY`). v2.0 ships a format-check
-placeholder — signed-key verification lands before paid rollout.
-See `LICENSE-COMMERCIAL.md`. Sales: **info@infrizo.com · infrizo.com**
-
-Need the audit done for you, or the fixes implemented (firewall, VLAN,
-EDR, backup)? Infrizo IT Solutions offers managed audit + remediation.
+**Secret code: free on request — email info@infrizo.com.** Infrizo
+sells the audit *service* (managed audit + remediation: firewall,
+VLAN, EDR, backup), not the code. See `LICENSE-COMMERCIAL.md`.
 
 ## Safety / authorization
 
@@ -205,7 +204,7 @@ EDR, backup)? Infrizo IT Solutions offers managed audit + remediation.
 ## Tests
 
 ```bash
-python -m unittest -v   # 19 tests
+python -m unittest -v   # 77 tests
 ```
 
 ## Author
