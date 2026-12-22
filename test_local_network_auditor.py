@@ -346,3 +346,24 @@ class V41RouterOSAPITests(unittest.TestCase):
         sec,flows,data=m.mikrotik_deep_audit("192.168.13.1","admin","x",fetch=fetch,api_factory=self._fake(enabled),
             ssh_fn=lambda ip,u,p: {"ok":False,"error":"no ssh"})
         self.assertTrue(flows); self.assertTrue(any("API-SSL" in x for x in sec["checked"]))
+
+class SentinelModules(unittest.TestCase):
+    def test_28_modules_separate_files(self):
+        import auditor_modules, pathlib
+        self.assertEqual(len(m.SENTINEL_MODULES), 28)
+        files = [f for f in pathlib.Path(auditor_modules.__file__).parent.glob("*.py")
+                 if f.name not in ("__init__.py", "base.py")]
+        self.assertEqual(len(files), 28)
+    def test_report_includes_sentinel(self):
+        rep = m.build_report([], {}, extra={"skip_app_test": True,
+            "sentinel_answers": {"cctv.cctv-vlan": "fail"}})
+        sen = rep["sentinel"]
+        self.assertEqual(len(sen["modules"]), 28)
+        self.assertTrue(any(f["module"] == "cctv" and f["status"] == "FAIL"
+                            for f in sen["findings"]))
+        self.assertIn("Enterprise modules (Sentinel 2027)", m.report_html(rep))
+        self.assertTrue(m.report_pdf(rep).startswith(b"%PDF"))
+    def test_unverified_never_safe_and_analyst(self):
+        sen = m.sentinel_section([], {}, {})
+        self.assertEqual(sen["audit_coverage"], 0)
+        self.assertIn("CCTV", m.analyst_ask("CCTV?", sen))

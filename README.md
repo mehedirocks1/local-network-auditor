@@ -155,3 +155,32 @@ credentials (memory only, never stored/logged/reported).
 
 ## v4.1.0
 REST off? MikroTik audit now falls back to RouterOS API-SSL 8729 / API 8728 login (read-only allowlist, conntrack all-device traffic), then SSH, WinBox 8291 + WebFig detection. Optional UI checkbox enables www-ssl via API (single confirmed change) so REST works next run.
+
+## v5.0.0 — Enterprise modules (Sentinel 2027) merged in
+
+All 28 Sentinel 2027 modules now live **inside this repo** — no separate
+Sentinel repo needed. Same flow as before: **STEP 0 full access →
+scan with live progress → report** (HTML/PDF/JSON), now with the
+28-module enterprise score, findings and Bangla/English AI analyst
+in the same report.
+
+- `auditor_modules/` — one file per module (command centre, asset
+  intelligence, app activity, MikroTik auditor, CCTV, worm/ransomware,
+  endpoint, VLAN, firewall, Wi-Fi, identity, DLP, AI/shadow IT, server,
+  OT, SIEM, AI analyst, readiness, incident response, backup/DR,
+  protocol compliance, compliance, defence edition, architecture,
+  tech stack, scoring, reports, roadmap). Edit a module in its own file.
+- `auditor_core.py` — weighted scoring (PASS/FAIL/WARNING/NOT VERIFIED;
+  unverified never counts safe), audit coverage, 7/30/90 roadmap.
+- Scan/deep-audit/app/flow evidence auto-fills matching module checks;
+  the web UI questionnaire (step 2b) covers the rest.
+
+Run on your PC:
+
+```
+python local_network_auditor.py serve --authorized
+```
+
+then open http://127.0.0.1:8765/ — STEP 0 access, scan, report.
+CLI extras: `python local_network_auditor.py modules`,
+`python local_network_auditor.py ask "CCTV নিরাপদ করতে কী করব?"`

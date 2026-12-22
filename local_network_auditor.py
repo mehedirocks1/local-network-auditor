@@ -17,7 +17,16 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "4.1.0"
+VERSION = "5.0.0"
+# Enterprise modules (Sentinel 2027): 28 modules, one file each in
+# auditor_modules/, scoring engine in auditor_core.py. Optional at import
+# time so the single-file auditor still runs if the folder is missing.
+try:
+    from auditor_modules import MODULES as SENTINEL_MODULES
+    from auditor_modules.ai_analyst import ask as analyst_ask
+    from auditor_core import audit as sentinel_audit, DEMO as SENTINEL_DEMO
+except Exception:  # pragma: no cover
+    SENTINEL_MODULES, analyst_ask, sentinel_audit, SENTINEL_DEMO = [], None, None, {}
 PORTS = {21:"FTP",22:"SSH",23:"Telnet",53:"DNS",80:"HTTP",161:"SNMP",
  443:"HTTPS",445:"SMB",554:"RTSP/CCTV",1723:"PPTP",3306:"MySQL",
  3389:"RDP",5060:"SIP",5900:"VNC",7547:"TR-069",8000:"HTTP-alt",
@@ -929,6 +938,36 @@ def remediation_roadmap(missing=None, devices=None, app_usage=None, protocol=Non
             "note":"Generated for every report, including partial audits."}
 
 
+def sentinel_answers_from_evidence(devices, answers, extra=None):
+    """Map scan/deep/app/flow evidence + questionnaire onto the 28-module
+    checks. Explicit questionnaire answers win; evidence only fills gaps.
+    Unverified stays NOT VERIFIED (never counted safe)."""
+    extra=extra or {}; out=dict(extra.get("sentinel_answers") or {})
+    cats={d.get("category","") for d in devices}
+    kinds=" ".join(str(d.get("type","")) for d in devices).lower()
+    def fill(key,val):
+        out.setdefault(key,val)
+    if devices: fill("asset-intelligence.inventory","partial")
+    if any("cctv" in k or "camera" in k for k in [kinds]) or "CCTV" in cats:
+        fill("cctv.firmware","not_verified")
+    if extra.get("deep_access"):
+        fill("mikrotik-auditor.routeros","partial")
+        fill("firewall.rules","partial")
+    if extra.get("app_usage"): fill("app-activity.whatsapp","partial")
+    if extra.get("flow_analysis"): fill("siem.log-sources","partial")
+    # legacy questionnaire answers feed matching enterprise checks
+    legacy={"vlan":"vlan.vlans","edr":"endpoint.av",
+            "backup":"backup-dr.restore-test","mfa":"identity.mfa"}
+    for old,new in legacy.items():
+        if old in answers and new not in out:
+            out[new]={"yes":"pass","partial":"partial","no":"fail","na":"na"}.get(str(answers[old]).lower(),"not_verified")
+    return out
+
+def sentinel_section(devices, answers, extra=None):
+    if not sentinel_audit: return None
+    return sentinel_audit(sentinel_answers_from_evidence(devices,answers,extra))
+
+
 def build_report(devices, answers, extra=None):
     pct, grade, missing = score(answers)
     gw, dns = gateway_dns()
@@ -961,7 +1000,8 @@ def build_report(devices, answers, extra=None):
       "generated":datetime.now(timezone.utc).isoformat(),
       "this_host":local_ip(),"gateway":gw,"dns":dns,
       "devices":devices,"score_percent":pct,"grade":grade,
-      "missing_controls":missing,"answers":answers,"extra":extra or {}}
+      "missing_controls":missing,"answers":answers,
+      "sentinel":sentinel_section(devices,answers,{**(extra or {}),"app_usage":app_usage}),"extra":extra or {}}
 
 def report_html(rep):
     dev_rows = "".join(
@@ -1008,6 +1048,16 @@ def report_html(rep):
         if fa2:
             deep_block+="<h3>All-device traffic (gateway/NetFlow metadata)</h3><table><tr><th>Device</th><th>MB</th><th>kbps</th><th>Flows</th></tr>"+"".join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in fa2.get("per_device",[]))+"</table>"
             deep_block+="<ul>"+"".join(f"<li>{html.escape(x['summary'])}</li>" for x in fa2.get("whatsapp_sessions",[]))+"</ul>"
+
+    sen=rep.get("sentinel") or {}
+    sen_block=""
+    if sen:
+        sen_block=(f"<h2>Enterprise modules (Sentinel 2027) — {sen['overall_score']}/100 ({html.escape(sen['rating'])}), "
+          f"audit coverage {sen['audit_coverage']}%, critical findings {sen['critical_findings']}</h2>"
+          "<table><tr><th>Module</th><th>Weight</th><th>Score</th></tr>"
+          +"".join(f"<tr><td>{html.escape(m['name'])}</td><td>{m['weight']}</td><td>{m['score']}/100</td></tr>" for m in sen["modules"])+"</table>"
+          "<h3>Top findings</h3><ul>"
+          +"".join(f"<li><b>{html.escape(f['module_name'])}</b>: {html.escape(f['check'])} [{html.escape(f['status'])}/{html.escape(f['severity'])}] — {html.escape(f['fix'])}</li>" for f in sen["findings"][:25])+"</ul>")
     ep = rep.get("endpoint_local", {})
     return f"""<!doctype html><html><head><meta charset=utf-8>
 <title>Infrizo Local Network Audit — {rep['score_percent']}% ({rep['grade']})</title>
@@ -1052,6 +1102,7 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 {''.join(f"<tr><td>{html.escape(str(d['name']))}</td><td>{d['mb']}</td><td>{d['avg_kbps']}</td><td>{d['flows']}</td></tr>" for d in (rep.get('flow_analysis') or {}).get('per_app',[]))}</table>
 <ul>{''.join(f"<li>{html.escape(x['summary'])}</li>" for x in (rep.get('flow_analysis') or {}).get('whatsapp_sessions',[])) or '<li>No WhatsApp flow pattern in window.</li>'}</ul>
 <h3>Anomaly hints (metadata only)</h3><ul>{''.join(f"<li><b>{html.escape(h['type'])}</b> [{html.escape(h['severity'])}] {html.escape(h.get('evidence',''))} — {html.escape(h.get('fix',''))}</li>" for h in (rep.get('flow_analysis') or {}).get('anomaly_hints',[])) or '<li>None in window.</li>'}</ul>
+{sen_block}
 <h2>Remediation roadmap</h2>
 {''.join(f"<h3>{label}</h3><ul>"+"".join(f"<li>{html.escape(x)}</li>" for x in (rep.get('remediation_roadmap') or remediation_roadmap(rep.get('missing_controls',[]),rep.get('devices',[]),rep.get('app_usage'),rep.get('protocol_findings',[]))).get(key,[]))+"</ul>" for key,label in (("7_days","7 days"),("30_days","30 days"),("90_days","90 days")))}
 <footer><small>Authorized defensive audit only. Aligned with CISA Cybersecurity Performance Goals.
@@ -1067,6 +1118,11 @@ def report_pdf(rep):
              f"Gateway {rep['gateway']}  DNS {', '.join(rep['dns'])}  Devices {len(rep['devices'])}",
              "", f"Lateral movement / hop risk: {lat.get('risk_score','-')}/100 ({lat.get('level','-')})"]
     lines += [" - " + f for f in lat.get("factors", [])]
+    sen=rep.get("sentinel") or {}
+    if sen:
+        lines += ["", f"Enterprise modules (Sentinel 2027): {sen['overall_score']}/100 ({sen['rating']}), coverage {sen['audit_coverage']}%, critical {sen['critical_findings']}"]
+        lines += [f" - {m['name']}: {m['score']}/100" for m in sen["modules"]]
+        lines += ["Top findings:"]+[f" - {f['module_name']}: {f['check']} [{f['status']}] -> {f['fix']}" for f in sen["findings"][:15]]
     lines += ["Fix: " + lat.get("fix",""), "",
               f"Worm propagation risk: {worm.get('risk_score','-')}/100 ({worm.get('level','-')})"]
     lines += [" - " + f for f in worm.get("factors", [])]
@@ -1931,6 +1987,12 @@ WhatsApp is reported only as messaging vs call <i>pattern</i> with time/volume.<
 <button onclick=flowcollect()>Collect flow metadata</button>
 <button onclick=flowdemo()>Demo flow analysis</button><div id=flowout></div>
 <h2>2. Things that cannot be scanned</h2><div id=quiz></div>
+<h2>2b. Enterprise modules (Sentinel 2027) — 28 modules</h2>
+<p>Access first (STEP 0), scan with progress (step 1), then answer what cannot be scanned. Unanswered = NOT VERIFIED, never counted safe.</p>
+<div id=modules></div>
+<h2>AI Security Analyst (Bangla/English)</h2>
+<input id=askq size=50 placeholder="CCTV / ransomware / WhatsApp / MikroTik…">
+<button onclick=ask()>Ask</button><pre id=askout></pre>
 <button onclick=report()>3. Build report</button><div id=out></div>
 <script>
 let devices=[];
@@ -1938,6 +2000,20 @@ const CONTROLS=__CONTROLS__;
 document.getElementById('quiz').innerHTML=CONTROLS.map(c=>
  `<p>${c[1]} <select id=q_${c[0]}><option>no</option><option>partial</option>
   <option>yes</option><option>na</option></select></p>`).join('');
+
+const MODULES=__MODULES__;
+document.getElementById('modules').innerHTML=MODULES.map(m=>
+ `<details><summary><b>${m.name}</b> (weight ${m.weight})</summary>`+
+ m.checks.map(c=>`<p>${c.label} [${c.severity}] <select id="m_${m.id}.${c.key}">
+ <option value=not_verified>not verified</option><option value=pass>pass</option>
+ <option value=partial>partial</option><option value=fail>fail</option><option value=na>n/a</option></select></p>`).join('')+'</details>').join('');
+function sentinelAnswers(){const o={};MODULES.forEach(m=>m.checks.forEach(c=>{
+ const v=document.getElementById('m_'+m.id+'.'+c.key).value;
+ if(v!=='not_verified')o[m.id+'.'+c.key]=v;}));return o;}
+async function ask(){const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({question:document.getElementById('askq').value,sentinel_answers:sentinelAnswers()})});
+ document.getElementById('askout').textContent=(await r.json()).answer||'';}
+
 async function start(){
  const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({cidr:document.getElementById('cidr').value})});
@@ -2008,8 +2084,11 @@ async function deepaudit(){
 }
 async function report(){
  const answers={};CONTROLS.forEach(c=>answers[c[0]]=document.getElementById('q_'+c[0]).value);
+ const fill=document.getElementById('fill'),msg=document.getElementById('msg');
+ fill.style.width='30%';msg.textContent='30% — scoring 28 enterprise modules…';
  const r=await fetch('/api/report',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({devices,answers,app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null})});
+  body:JSON.stringify({devices,answers,sentinel_answers:sentinelAnswers(),app_usage:window._app||null,flow_analysis:window._flow||null,deep_access:window._deep||null})});
+ fill.style.width='100%';msg.textContent='100% — report ready';
  document.getElementById('out').innerHTML=await r.text();
 }
 </script></body></html>"""
@@ -2027,8 +2106,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             ip = local_ip(); cidr = ip.rsplit(".",1)[0] + ".0/24"
             page = (PAGE.replace("__V__", VERSION).replace("__CIDR__", cidr)
-                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])))
+                    .replace("__CONTROLS__", json.dumps([[c[0],c[1]] for c in CONTROLS])).replace("__MODULES__", json.dumps(SENTINEL_MODULES)))
             self._send(page, "text/html; charset=utf-8")
+        elif self.path == "/api/modules":
+            self._send(json.dumps({"modules":SENTINEL_MODULES,"count":len(SENTINEL_MODULES)}))
         elif self.path.startswith("/api/progress"):
             job = self.path.split("job=")[-1]
             self._send(json.dumps(JOBS.get(job, {"percent":0,"message":"unknown job","done":True})))
@@ -2078,8 +2159,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not body.get("consent_owner"):
                     return self._send(json.dumps({"ok":False,"error":"consent required"}),code=400)
                 self._send(json.dumps(collect_netflow(body.get("duration",15),body.get("port",2055))))
+            elif self.path == "/api/ask":
+                res=sentinel_section(body.get("devices",[]),{},{"sentinel_answers":body.get("sentinel_answers")}) or {"findings":[],"overall_score":0,"rating":"-","audit_coverage":0}
+                self._send(json.dumps({"answer":analyst_ask(body.get("question",""),res) if analyst_ask else "analyst unavailable","sentinel":res}))
             elif self.path == "/api/report":
-                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access")})
+                rep = build_report(body.get("devices",[]), body.get("answers",{}), extra={"app_usage":body.get("app_usage"),"flow_analysis":body.get("flow_analysis"),"deep_access":body.get("deep_access"),"sentinel_answers":body.get("sentinel_answers")})
                 if body.get("format") == "pdf":
                     self._send(report_pdf(rep), "application/pdf")
                 else:
@@ -2120,6 +2204,9 @@ def main(argv=None):
     pnf = sub.add_parser("netflow-collect", help="NetFlow/IPFIX metadata collector")
     pnf.add_argument("--authorized",action="store_true"); pnf.add_argument("--consent-owner",required=True)
     pnf.add_argument("--port",type=int,default=2055); pnf.add_argument("--duration",type=int,default=15)
+    pmod = sub.add_parser("modules", help="list the 28 enterprise modules")
+    pask = sub.add_parser("ask", help="AI analyst Bangla/English Q&A (demo data)")
+    pask.add_argument("question")
     pa = sub.add_parser("app-test", help="WhatsApp/YouTube/Facebook reachability+latency")
     pd = sub.add_parser("demo"); pd.add_argument("--pdf", default=""); pd.add_argument("--html", default="")
     a = ap.parse_args(argv)
@@ -2146,6 +2233,11 @@ def main(argv=None):
         print(json.dumps(res,indent=2))
         if a.json: open(a.json,"w").write(json.dumps(res,indent=2))
         return 0 if res.get("ok") else 2
+    if a.cmd == "modules":
+        for m in SENTINEL_MODULES: print(f"{m['id']:<24} {m['name']} (weight {m['weight']}, {len(m['checks'])} checks)")
+        print(len(SENTINEL_MODULES),"modules"); return 0
+    if a.cmd == "ask":
+        print(analyst_ask(a.question, sentinel_audit(SENTINEL_DEMO))); return 0
     if a.cmd == "app-test":
         print(json.dumps(app_usage_test(), indent=2)); return 0
     if a.cmd == "demo":
