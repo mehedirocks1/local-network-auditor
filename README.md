@@ -1,4 +1,4 @@
-# Local Network Auditor v10.1 — by Infrizo IT Solutions
+# Local Network Auditor v11.0 — by Infrizo IT Solutions
 
 **Can an attacker hop from one PC to every PC in your office? Is your
 network worm-proof?** Local Network Auditor answers in minutes — from a
@@ -8,6 +8,18 @@ Authorized, defensive audit of **your own** network, aligned with
 **CISA** Cybersecurity Performance Goals. Python standard library only
 (optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
 
+
+## v11.0 — honest endpoint label, table report, print branding, live progress
+
+- A PC/host found by scan is an endpoint to protect, **not** proof of
+  managed EDR/AV: report now says *Managed endpoint protection:
+  NOT verified* and lists the PCs; personal antivirus is not counted
+  as managed endpoint protection.
+- Report sections (missing controls, infrastructure, recommendations)
+  are tables; **Print / Save PDF** button with Infrizo header/footer
+  and page numbers on every printed page.
+- Live view + NetWatch show a progress bar / checking indicator while
+  loading instead of jumping in silently.
 
 ## v10.1 — Demo = complete local network, secret code = premium extra
 

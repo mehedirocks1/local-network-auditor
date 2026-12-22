@@ -17,7 +17,7 @@ import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "10.1.0"
+VERSION = "11.0.0"
 # v10.1 secret-code gate. Demo = the COMPLETE local-network audit
 # (MikroTik/router/firewall access, scan, live view, packet table,
 # OSINT, honeypot, app test, recommendations, full local report).
@@ -697,7 +697,7 @@ APP_ENDPOINTS = [("WhatsApp",["web.whatsapp.com","mmg.whatsapp.net","www.whatsap
  ("Facebook",["www.facebook.com","graph.facebook.com"]),
  ("Google",["www.google.com"]),("Microsoft 365",["www.office.com","outlook.office365.com"])]
 INFRA_EXPECTED = [("firewall","Dedicated firewall"),("router","Router/gateway"),
- ("switch","Managed switch"),("endpoint","Endpoint protection (EDR/AV)"),
+ ("switch","Managed switch"),("endpoint","Managed endpoint protection (EDR/AV)"),
  ("nas","NAS / backup storage"),("cctv","CCTV camera/NVR")]
 
 def device_category(kind):
@@ -712,9 +712,12 @@ def device_category(kind):
     return "other"
 
 def missing_infrastructure(devices, answers=None, endpoint_local=None):
-    present={}
+    present={}; pc_ips=[]
     for d in devices or []:
         cat=d.get("category") or device_category(d.get("type",""))
+        # A PC/host is an endpoint to protect, NOT proof of EDR/AV.
+        # Personal antivirus on a PC is not managed endpoint protection.
+        if cat=="endpoint": pc_ips.append(d.get("ip","")); continue
         present.setdefault(cat,[]).append(d.get("ip",""))
     if endpoint_local and endpoint_local.get("detected"):
         present.setdefault("endpoint",[]).append("audit-machine")
@@ -725,9 +728,16 @@ def missing_infrastructure(devices, answers=None, endpoint_local=None):
     out=[]
     for cat,label in INFRA_EXPECTED:
         found=present.get(cat,[])
+        if cat=="endpoint" and not found and pc_ips:
+            finding=(f"{label}: NOT verified — {len(pc_ips)} PC/host endpoint(s) detected "
+                     f"({', '.join(pc_ips)}), but scan cannot confirm managed EDR/AV on them; "
+                     "personal antivirus is not counted as managed endpoint protection")
+        elif found:
+            finding=f"{label}: detected ({', '.join(found)})"
+        else:
+            finding=f"{label}: NOT detected on this network — missing or not visible from audit PC"
         out.append({"category":cat,"label":label,"present":bool(found),"evidence":found,
-          "finding":(f"{label}: detected ({', '.join(found)})" if found else
-                     f"{label}: NOT detected on this network — missing or not visible from audit PC")})
+          "endpoint_ips":pc_ips if cat=="endpoint" else [],"finding":finding})
     return out
 
 
@@ -1244,9 +1254,9 @@ def report_html(rep):
       f"<td>{', '.join(str(p) for p in d['open_ports'])}</td>"
       f"<td>{html.escape('; '.join(d.get('risks',[])))}</td></tr>"
       for d in rep["devices"]) or "<tr><td colspan=5>No devices found</td></tr>"
-    miss = "".join(f"<li><b>{html.escape(m['title'])}</b> ({m['status']}) — "
-                   f"{html.escape(m['fix'])} <i>[{html.escape(m['ref'])}]</i></li>"
-                   for m in rep["missing_controls"]) or "<li>None — all controls confirmed.</li>"
+    miss = "".join(f"<tr><td>{html.escape(m['title'])}</td><td>{html.escape(str(m['status']))}</td>"
+                   f"<td>{html.escape(m['fix'])}</td><td>{html.escape(m['ref'])}</td></tr>"
+                   for m in rep["missing_controls"]) or "<tr><td colspan=4>None — all controls confirmed.</td></tr>"
     lat = rep.get("lateral_movement", {}); worm = rep.get("worm_propagation", {})
     def risk_block(title, r):
         factors = "".join(f"<li>{html.escape(f)}</li>" for f in r.get("factors", [])) or "<li>No major factors.</li>"
@@ -1324,9 +1334,10 @@ def report_html(rep):
           "<p>This demo is the <b>complete local-network audit</b> (MikroTik/router "
           "access, scan, live view, packet table, app test — all in this report). "
           "The items below are missing or not verified on your network — "
-          "you need these:</p><ul>"
-          + "".join(f"<li>{html.escape(str(r))}</li>" for r in rep.get("recommendations",[]))
-          + f"</ul><p><b>There is more:</b> the premium enterprise extra "
+          "you need these:</p>"
+          + "<table><tr><th>#</th><th>Recommendation — missing / not verified</th></tr>"
+          + "".join(f"<tr><td>{i}</td><td>{html.escape(str(r))}</td></tr>" for i,r in enumerate(rep.get("recommendations",[]),1))
+          + f"</table><p><b>There is more:</b> the premium enterprise extra "
             f"(endpoint-fleet / AD / M365 / CCTV / NAS / Wi-Fi auto-checks, SIEM, "
             f"28 enterprise modules) unlocks with a secret code — "
             f"<b>free on request</b>, email "
@@ -1338,8 +1349,15 @@ header{{background:#0b1f3a;color:#fff;padding:1.2rem 1.5rem;border-radius:12px}}
 header .brand{{font-size:1.5rem;font-weight:800;letter-spacing:.02em}}
 header .sub{{color:#7dd3fc}} table{{border-collapse:collapse;width:100%}}
 td,th{{border:1px solid #cbd5e1;padding:.45rem;text-align:left}}
-.score{{font-size:2.6rem;font-weight:800}} @media print{{button{{display:none}}}}</style></head>
-<body><header><div class=brand>Infrizo IT Solutions</div>
+.score{{font-size:2.6rem;font-weight:800}}
+.print-head,.print-foot{{display:none}}
+@media print{{button,.noprint{{display:none!important}} body{{margin:0}}
+@page{{margin:18mm 12mm 16mm;@top-center{{content:"Infrizo IT Solutions — Local Network Audit Report";font:700 10pt system-ui;color:#0b1f3a}}
+@bottom-center{{content:"Infrizo IT Solutions · info@infrizo.com · infrizo.com · Page " counter(page) " of " counter(pages);font:9pt system-ui;color:#475569}}}}
+.print-head{{display:block;position:fixed;top:0;left:0;right:0;background:#0b1f3a;color:#fff;padding:6px 12px;font-weight:700}}
+.print-foot{{display:block;position:fixed;bottom:0;left:0;right:0;text-align:center;color:#475569;font-size:9pt;padding:4px}}
+table{{page-break-inside:auto}} tr{{page-break-inside:avoid}} thead{{display:table-header-group}}}}</style></head>
+<body><div class=print-head>Infrizo IT Solutions — Local Network Audit Report · info@infrizo.com</div><div class=print-foot>Infrizo IT Solutions · info@infrizo.com · infrizo.com</div><button class=noprint onclick="window.print()" style="float:right;padding:.6rem 1rem">🖨 Print / Save PDF</button><header><div class=brand>Infrizo IT Solutions</div>
 <div class=sub>Local Network Auditor v{rep['version']} · {html.escape(rep.get('license',{}).get('edition','Demo'))} edition · info@infrizo.com</div></header>
 <h1>Local Network Audit Report</h1>
 <p class=score>{rep['score_percent']}% — Grade {rep['grade']}</p>
@@ -1361,8 +1379,8 @@ Endpoint protection on the audit machine: {html.escape(', '.join(ep.get('detecte
 {login_block}
 <h2>Devices discovered ({len(rep['devices'])})</h2>
 <table><tr><th>IP</th><th>Type</th><th>MAC</th><th>Open ports</th><th>Risks</th></tr>{dev_rows}</table>
-<h2>What is missing (CISA-aligned)</h2><ul>{miss}</ul>
-<h2>Infrastructure present / missing</h2><ul>{''.join(f"<li>{html.escape(x['finding'])}</li>" for x in rep.get('missing_infrastructure',[]))}</ul>
+<h2>What is missing (CISA-aligned)</h2><table><tr><th>Control</th><th>Status</th><th>Fix</th><th>Ref</th></tr>{miss}</table>
+<h2>Infrastructure present / missing</h2><table><tr><th>Item</th><th>Status</th><th>Evidence / finding</th></tr>{''.join(f"<tr><td>{html.escape(x['label'])}</td><td>{'Detected' if x.get('present') else 'NOT verified / missing'}</td><td>{html.escape(x['finding'])}</td></tr>" for x in rep.get('missing_infrastructure',[]))}</table>
 <h2>App usage test (WhatsApp/YouTube/Facebook reachability)</h2>
 <p>{html.escape((rep.get('app_usage') or {}).get('note','App test auto-run attempted; no results — check DNS/egress.'))}</p>
 <table><tr><th>App</th><th>Host</th><th>Reachable</th><th>TCP ms</th><th>Method</th><th>Quality</th></tr>
@@ -2457,7 +2475,7 @@ body:not(.demo) .modebadge{background:#16794c;color:#fff}
 <p class=mut>Auto-shows right after scan and refreshes every 10s: online devices, latency, UP/DOWN events. TCP response + ARP from this PC — a device that blocks TCP can show DOWN while still on.</p>
 <button onclick="live();netwatch()">Refresh now</button>
 <label><input type=checkbox id=liveauto checked onchange=liveTimer()> auto-refresh 10s</label>
-<div id=liveview><p class=mut>Run <b>1. Scan network</b> above — the live view and NetWatch appear here automatically.</p></div>
+<div id=liveprog class=mut aria-live=polite></div><div class=bar id=livebar style="display:none"><div class=fill id=livefill style="width:40%"></div></div><div id=liveview><p class=mut>Run <b>1. Scan network</b> above — the live view and NetWatch appear here automatically.</p></div>
 <h3>NetWatch events (up / down)</h3><div id=netwatchout><p class=mut>No NetWatch checks yet.</p></div></section>
 <section class=card><h2 style="margin-top:0">Packet table — Wireshark-style (header metadata only)</h2>
 <p class=mut>Every packet/flow header: time, source, destination, protocol, port, length, app/info. <b>Payload, message and call content are never read or stored.</b> Byte-accurate with tshark/Wireshark installed, MikroTik conntrack/NetFlow from STEP 1, or netstat snapshots as fallback.</p>
@@ -2825,8 +2843,10 @@ async function login(i){
 }
 let liveInt=null;
 function bars(obj){const m=Math.max(1,...Object.values(obj));return Object.entries(obj).map(([k,v])=>`<div>${esc(k)} <span style="display:inline-block;background:#16794c;color:#fff;padding:2px 6px;width:${Math.round(220*v/m)}px">${v}</span></div>`).join('');}
+function liveProgress(on,txt){const b=document.getElementById('livebar'),f=document.getElementById('livefill'),p=document.getElementById('liveprog');if(!b)return;b.style.display=on?'block':'none';if(p)p.textContent=on?txt:'';if(on&&f){let w=15;f.style.width=w+'%';clearInterval(window._lp);window._lp=setInterval(()=>{w=Math.min(92,w+9);f.style.width=w+'%';},350);}else clearInterval(window._lp);}
 async function live(){
  if(!devices.length){document.getElementById('liveview').innerHTML='<p class=mut>Scan first — live view appears automatically after scan.</p>';return;}
+ liveProgress(true,'⏳ Live view checking '+devices.length+' device(s)… please wait');
  try{
   const r=await fetch('/api/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})});
   const s=await r.json();window._live=s;
@@ -2838,10 +2858,11 @@ async function live(){
    '<table><tr><th>Status</th><th>IP</th><th>Category</th><th>Type</th><th>Latency ms</th><th>Activity</th></tr>'+
    s.nodes.map(n=>`<tr><td><span class="pill ${n.online?'up':'down'}">${n.online?'UP':'DOWN'}</span></td><td>${esc(n.ip)}</td><td>${esc(n.category)}</td><td>${esc(n.type)}</td><td>${n.latency_ms??'-'}</td><td>${esc(n.activity_hint)}</td></tr>`).join('')+'</table><p class=mut>'+esc(s.note)+'</p>';
   document.getElementById('dashboard').innerHTML='<h2>Dashboard</h2>'+bars(s.by_category);
- }catch(e){document.getElementById('liveview').innerHTML='<span class=risk>Live view failed: '+esc(e.message)+'</span>';}
+ }catch(e){document.getElementById('liveview').innerHTML='<span class=risk>Live view failed: '+esc(e.message)+'</span>';}finally{liveProgress(false);}
 }
 async function netwatch(){
  if(!devices.length)return;
+ document.getElementById('netwatchout').insertAdjacentHTML('afterbegin','<p class=mut>⏳ NetWatch checking…</p>');
  try{
   const s=await (await fetch('/api/netwatch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({devices})})).json();
   window._netwatch=s;

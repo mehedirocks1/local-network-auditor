@@ -424,7 +424,7 @@ class V51Tests(unittest.TestCase):
         self.assertTrue(any("WinBox" in x for x in sec["needs_enabling"]))
         r=m._ssh_via_system("192.168.13.1","admin","x")
         self.assertIn("ok",r)  # plink/ssh/paramiko hint, never raises
-        self.assertEqual(m.VERSION,"10.1.0")
+        self.assertEqual(m.VERSION,"11.0.0")
 
 
 class V6LiveTests(unittest.TestCase):
@@ -527,7 +527,7 @@ class V7WizardTests(unittest.TestCase):
         for n in ["Packet table","OSINT enrichment","Honeypot","App usage test",
                   "deepaudit()","flowcollect()","honeypotStart","report()"]:
             self.assertIn(n,page)
-        self.assertEqual(m.VERSION,"10.1.0")
+        self.assertEqual(m.VERSION,"11.0.0")
 
 
 class V8AutoCheckTests(unittest.TestCase):
@@ -747,7 +747,7 @@ class V81GuideTests(unittest.TestCase):
             self.assertEqual(m.main(["guides","bogus"]),2)
         finally:
             m.SESSION.update(unlocked=False,attempts=0,locked_until=0)
-        self.assertEqual(m.VERSION,"10.1.0")
+        self.assertEqual(m.VERSION,"11.0.0")
 
 
 class V9ApplyReverseTests(unittest.TestCase):
@@ -938,3 +938,19 @@ class V10SecretCodeTests(unittest.TestCase):
         for path in ("/api/auto-check","/api/syslog/start","/api/ask",
                      "/api/input-groups","/api/modules"):
             self.assertTrue(path.startswith(m.PREMIUM_ONLY_PATHS),path)
+
+class V11Tests(unittest.TestCase):
+    def test_pc_is_not_managed_edr(self):
+        devs=[{"ip":"192.168.13.22","type":"Windows host","category":"endpoint","open_ports":[],"mac":"","risks":[]}]
+        ep=[x for x in m.missing_infrastructure(devs) if x["category"]=="endpoint"][0]
+        self.assertFalse(ep["present"]); self.assertIn("NOT verified",ep["finding"])
+        self.assertIn("personal antivirus is not counted",ep["finding"])
+    def test_report_table_print_branding(self):
+        devs=[{"ip":"192.168.13.22","type":"Windows host","category":"endpoint","open_ports":[],"mac":"","risks":[]}]
+        h=m.report_html(m.build_report(devs,{}))
+        self.assertIn("<th>Control</th>",h); self.assertIn("window.print()",h)
+        self.assertIn("@page",h); self.assertIn("counter(page)",h)
+        self.assertIn("print-head",h); self.assertIn("Infrizo IT Solutions",h)
+    def test_live_progress_indicator(self):
+        self.assertIn("liveProgress",m.PAGE); self.assertIn("livebar",m.PAGE)
+        self.assertIn("NetWatch checking",m.PAGE)
