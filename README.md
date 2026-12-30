@@ -1,13 +1,85 @@
-# Local Network Auditor v11.0 — by Infrizo IT Solutions
+<div align="center">
 
-**Can an attacker hop from one PC to every PC in your office? Is your
-network worm-proof?** Local Network Auditor answers in minutes — from a
-machine inside your own LAN, with a board-ready branded report.
+# 🛡️ Local Network Auditor
 
-Authorized, defensive audit of **your own** network, aligned with
-**CISA** Cybersecurity Performance Goals. Python standard library only
-(optional `paramiko` for SSH checks). Web UI + CLI, Windows/Linux/macOS.
+### Can an attacker hop from one PC to every PC in your office?
 
+**One free tool that audits your whole office LAN — MikroTik, firewall, every PC, email security — and hands you a board-ready report in minutes.**
+
+[![Version](https://img.shields.io/badge/version-11.0.0-2dd4bf)](https://github.com/mehedirocks1/local-network-auditor/releases)
+[![Python](https://img.shields.io/badge/python-3.x%20stdlib%20only-3776ab)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-64748b)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-80%2F80%20passing-22c55e)](#)
+[![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
+
+![Local Network Auditor report](docs/hero.png)
+
+**[⬇ Download](https://github.com/mehedirocks1/local-network-auditor) · [🌐 Landing page](https://mehedirocks1.github.io/local-network-auditor.html) · [💼 Monthly retainer](https://infrizo.com/sme-cyber-ai-retainer) · [✉️ Free premium code](mailto:info@infrizo.com)**
+
+</div>
+
+---
+
+## Why this exists
+
+Most small offices run one flat network: every PC can see every PC, the
+router password is from 2019, and nobody knows which ex-employee still has
+access. One infected laptop then becomes every laptop. Local Network
+Auditor shows you that picture — from inside your own LAN, defensively,
+aligned with **CISA** Cybersecurity Performance Goals — and tells you
+exactly what is missing.
+
+## What it checks
+
+| Area | What you get |
+|---|---|
+| 🪱 Worm / hop risk | Can malware spread PC-to-PC? Flat-LAN and segmentation verdict |
+| 🔥 MikroTik / router / firewall | Deep REST/API/SSH audit, Torch, conntrack, NetFlow all-device traffic |
+| 🖥️ Every device on the LAN | Subnet scan, live view, NetWatch, Wireshark-style packet table |
+| 🛡️ Endpoint protection | Honest label: managed protection **NOT VERIFIED** until proven — never "safe" |
+| ✉️ Email security | SPF / DKIM / DMARC and spoofing risk |
+| 🍯 Honeypot + OSINT | Catch intruders probing your network, outside-in view |
+| ⚡ One-click Apply / Undo | Fixes applied for you, fully reversible, allowlist only |
+| 📄 Board-ready report | Branded PDF with missing controls and what to add |
+
+## Quick start (3 steps)
+
+```bash
+git clone https://github.com/mehedirocks1/local-network-auditor.git
+cd local-network-auditor
+python local_network_auditor.py serve --authorized
+```
+
+Open the Web UI it prints, pick **Demo**, and run the audit from a PC
+inside the network you own. Python standard library only — nothing to
+install (optional `paramiko` for SSH checks).
+
+## Demo vs Premium
+
+| | Demo (no code) | Premium (free code) |
+|---|---|---|
+| Complete local-network audit incl. MikroTik | ✅ | ✅ |
+| Live view, NetWatch, honeypot, OSINT | ✅ | ✅ |
+| One-click Apply / Undo + full report | ✅ | ✅ |
+| AD / M365 / CCTV / NAS / Wi-Fi collectors | — | ✅ |
+| SIEM syslog + 28 enterprise modules | — | ✅ |
+
+**The premium code is free — email [info@infrizo.com](mailto:info@infrizo.com).**
+Infrizo sells the audit *service*, not the code. Want this done for you
+every month, with fixes applied? See the
+[SME Cyber + AI Automation Retainer](https://infrizo.com/sme-cyber-ai-retainer)
+from ৳9,900/month.
+
+## Honest limits
+
+- **Authorized use only:** run it on networks you own or are hired to audit.
+- **NOT VERIFIED never means safe:** anything the tool cannot prove is
+  labelled NOT VERIFIED, and personal antivirus is not counted as managed
+  endpoint protection.
+- Metadata only — no traffic interception, no brute force, no exploitation.
+  Credentials stay in memory, never written to disk or reports.
+
+---
 
 ## v11.0 — honest endpoint label, table report, print branding, live progress
 
